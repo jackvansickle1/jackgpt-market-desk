@@ -19,7 +19,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -2495,6 +2495,10 @@ async def check_metasearch() -> dict[str, Any]:
 
 
 @app.head("/health")
+async def health_head() -> Response:
+    return Response(status_code=200, headers={"cache-control": "no-store"})
+
+
 @app.get("/health")
 async def health() -> dict[str, Any]:
     market, ai, search = await asyncio.gather(check_market_api(), check_ollama(), check_metasearch())
