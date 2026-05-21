@@ -10,6 +10,7 @@ import os
 import re
 import statistics
 import time
+import unicodedata
 import uuid
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
@@ -30,11 +31,18 @@ DEFAULT_MODEL = os.getenv("OLLAMA_MODEL", "gpt-oss:latest")
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434").rstrip("/")
 MARKET_TIMEOUT_SECONDS = float(os.getenv("MARKET_TIMEOUT_SECONDS", "6"))
 AI_TIMEOUT_SECONDS = max(float(os.getenv("AI_TIMEOUT_SECONDS", "35")), 20.0)
+AI_CHAT_TIMEOUT_SECONDS = float(os.getenv("AI_CHAT_TIMEOUT_SECONDS", "24"))
+AI_CHAT_NUM_PREDICT = int(os.getenv("AI_CHAT_NUM_PREDICT", "420"))
+AI_BRIEF_ENABLED = os.getenv("AI_BRIEF_ENABLED", "false").lower() in {"1", "true", "yes", "on"}
+AI_BRIEF_NUM_PREDICT = int(os.getenv("AI_BRIEF_NUM_PREDICT", "900"))
+AI_KEEP_ALIVE = os.getenv("AI_KEEP_ALIVE", "2m")
+AI_THINK_LEVEL = os.getenv("AI_THINK_LEVEL", "low")
 QUOTE_CACHE_SECONDS = int(os.getenv("QUOTE_CACHE_SECONDS", "60"))
 SEC_CACHE_SECONDS = int(os.getenv("SEC_CACHE_SECONDS", "21600"))
 REQUESTS_PER_MINUTE = int(os.getenv("REQUESTS_PER_MINUTE", "45"))
 CHAT_MAX_CHARS = int(os.getenv("CHAT_MAX_CHARS", "700"))
-SEARCH_BASE_URL = os.getenv("SEARCH_BASE_URL", "http://metasearch:8080").rstrip("/")
+COMPANION_MAX_CHARS = int(os.getenv("COMPANION_MAX_CHARS", "900"))
+SEARXNG_BASE_URL = os.getenv("SEARXNG_BASE_URL", "http://searxng:8080").rstrip("/")
 SEARCH_TIMEOUT_SECONDS = float(os.getenv("SEARCH_TIMEOUT_SECONDS", "8"))
 SEARCH_MAX_RESULTS = max(1, min(8, int(os.getenv("SEARCH_MAX_RESULTS", "5"))))
 SEARCH_CACHE_SECONDS = int(os.getenv("SEARCH_CACHE_SECONDS", "300"))
@@ -333,6 +341,12 @@ PROFILE_FALLBACKS: dict[str, dict[str, str]] = {
         "industry": "Large-Cap US Equity",
         "overview": "SPY is an exchange-traded fund designed to track the S&P 500 index as a broad proxy for large-cap US equities.",
     },
+    "WD": {
+        "name": "Walker & Dunlop, Inc.",
+        "sector": "Financial Services",
+        "industry": "Commercial Real Estate Finance",
+        "overview": "Walker & Dunlop is a commercial real estate finance company that originates, sells, and services multifamily and commercial property loans while also providing debt brokerage, investment sales, and advisory services.",
+    },
 }
 
 
@@ -359,7 +373,7 @@ def public_client_ip(request: Request) -> str:
 
 @app.middleware("http")
 async def rate_limit_public_reads(request: Request, call_next):
-    if request.url.path.startswith(("/api/analyze", "/api/chat", "/api/news")):
+    if request.url.path.startswith(("/api/analyze", "/api/chat", "/api/news", "/api/ecosystem-chat")):
         key = public_client_ip(request)
         now = time.monotonic()
         bucket = [stamp for stamp in _rate_buckets.get(key, []) if now - stamp < 60]
@@ -467,6 +481,53 @@ def profile_for_ticker(ticker: str) -> dict[str, str]:
     )
 
 
+def peer_context_for_quote(quote: dict[str, Any]) -> dict[str, Any]:
+    ticker = str(quote.get("ticker") or "").upper()
+    sector = str(quote.get("sector") or "").lower()
+    industry = str(quote.get("industry") or "").lower()
+    exact_matches: list[dict[str, str]] = []
+    sector_matches: list[dict[str, str]] = []
+    for peer_ticker, profile in PROFILE_FALLBACKS.items():
+        normalized_peer = peer_ticker.replace("-", ".")
+        if normalized_peer == ticker or peer_ticker == ticker:
+            continue
+        peer = {
+            "ticker": normalized_peer,
+            "name": profile.get("name") or normalized_peer,
+            "sector": profile.get("sector") or "Unknown",
+            "industry": profile.get("industry") or "Unknown",
+        }
+        peer_sector = peer["sector"].lower()
+        peer_industry = peer["industry"].lower()
+        if industry and peer_industry and (industry in peer_industry or peer_industry in industry):
+            exact_matches.append(peer)
+        elif sector and peer_sector and (sector in peer_sector or peer_sector in sector):
+            sector_matches.append(peer)
+
+    peers = unique_by_ticker([*exact_matches, *sector_matches])[:5]
+    if not peers and ticker != "SPY":
+        peers = [
+            {"ticker": "SPY", "name": "SPDR S&P 500 ETF Trust", "sector": "ETF", "industry": "Large-Cap US Equity"}
+        ]
+    return {
+        "status": "available" if peers else "limited",
+        "peers": peers,
+        "method": "Public no-key comparable watchlist using known demo coverage and SEC sector/industry labels; it is not an external analyst peer set.",
+    }
+
+
+def unique_by_ticker(items: list[dict[str, str]]) -> list[dict[str, str]]:
+    seen: set[str] = set()
+    output: list[dict[str, str]] = []
+    for item in items:
+        ticker = item.get("ticker") or ""
+        if not ticker or ticker in seen:
+            continue
+        seen.add(ticker)
+        output.append(item)
+    return output
+
+
 def sector_from_sec(owner_org: str | None, sic: str | None) -> str | None:
     if owner_org:
         clean = re.sub(r"^\d+\s*", "", owner_org).strip()
@@ -554,7 +615,7 @@ def latest_duration_fact(
 
 
 def fact_value(row: dict[str, Any] | None) -> float | int | None:
-    return row.get("val") if row else None
+    return row.get("val") if row and row.get("val") is not None else row.get("value") if row else None
 
 
 def financial_item(label: str, row: dict[str, Any] | None) -> dict[str, Any]:
@@ -567,6 +628,26 @@ def financial_item(label: str, row: dict[str, Any] | None) -> dict[str, Any]:
         "filed": row.get("filed") if row else None,
         "sourceTag": row.get("tag") if row else None,
     }
+
+
+def derived_financial_item(label: str, value: float | int | None, sources: list[dict[str, Any] | None], source_tag: str) -> dict[str, Any]:
+    source_rows = [row for row in sources if row]
+    latest_source = latest_by_date(source_rows) if source_rows else None
+    return {
+        "label": label,
+        "value": value,
+        "periodEnd": latest_source.get("end") if latest_source else None,
+        "fiscalYear": latest_source.get("fy") if latest_source else None,
+        "form": latest_source.get("form") if latest_source else None,
+        "filed": max([row.get("filed") for row in source_rows if row.get("filed")] or [None]),
+        "val": value,
+        "tag": source_tag,
+        "sourceTag": source_tag,
+    }
+
+
+def populated_statement(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [item for item in items if item.get("value") is not None]
 
 
 def build_financials(facts_payload: dict[str, Any]) -> dict[str, Any]:
@@ -582,7 +663,13 @@ def build_financials(facts_payload: dict[str, Any]) -> dict[str, Any]:
     cash = latest_instant_fact(
         facts,
         "us-gaap",
-        ["CashAndCashEquivalentsAtCarryingValue", "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"],
+        [
+            "CashAndCashEquivalentsAtCarryingValue",
+            "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+            "CashAndDueFromBanks",
+            "CashCashEquivalentsAndFederalFundsSold",
+            "InterestBearingDepositsInBanks",
+        ],
         ["USD"],
     )
     debt = latest_instant_fact(
@@ -592,8 +679,43 @@ def build_financials(facts_payload: dict[str, Any]) -> dict[str, Any]:
             "LongTermDebtAndFinanceLeaseObligationsCurrentAndNoncurrent",
             "LongTermDebtAndFinanceLeaseObligations",
             "LongTermDebt",
+            "LongTermDebtNoncurrent",
             "LongTermDebtCurrent",
+            "ShortTermBorrowings",
+            "ShortTermDebt",
+            "ShortTermDebtCurrent",
+            "CurrentPortionOfLongTermDebt",
+            "CurrentPortionOfLongTermDebtAndFinanceLeaseObligations",
         ],
+        ["USD"],
+    )
+    current_debt = latest_instant_fact(
+        facts,
+        "us-gaap",
+        [
+            "ShortTermBorrowings",
+            "ShortTermDebt",
+            "ShortTermDebtCurrent",
+            "CurrentPortionOfLongTermDebt",
+            "CurrentPortionOfLongTermDebtAndFinanceLeaseObligations",
+        ],
+        ["USD"],
+    )
+    noncurrent_debt = latest_instant_fact(
+        facts,
+        "us-gaap",
+        [
+            "LongTermDebtAndFinanceLeaseObligationsNoncurrent",
+            "LongTermDebtNoncurrent",
+            "LongTermDebtAndFinanceLeaseObligations",
+            "LongTermDebt",
+        ],
+        ["USD"],
+    )
+    deposits = latest_instant_fact(
+        facts,
+        "us-gaap",
+        ["Deposits", "InterestBearingDepositLiabilities", "NoninterestBearingDepositLiabilities"],
         ["USD"],
     )
     revenue = latest_duration_fact(
@@ -627,6 +749,22 @@ def build_financials(facts_payload: dict[str, Any]) -> dict[str, Any]:
     if fact_value(operating_cash_flow) is not None and fact_value(capex) is not None:
         free_cash_flow = fact_value(operating_cash_flow) - abs(fact_value(capex))
 
+    if fact_value(liabilities) is None and isinstance(fact_value(assets), (int, float)) and isinstance(fact_value(equity), (int, float)):
+        liabilities = derived_financial_item(
+            "Total liabilities",
+            fact_value(assets) - fact_value(equity),
+            [assets, equity],
+            "derived: Assets minus shareholders' equity",
+        )
+
+    if fact_value(debt) is None and (isinstance(fact_value(current_debt), (int, float)) or isinstance(fact_value(noncurrent_debt), (int, float))):
+        debt = derived_financial_item(
+            "Debt",
+            (fact_value(current_debt) or 0) + (fact_value(noncurrent_debt) or 0),
+            [current_debt, noncurrent_debt],
+            "derived: current plus noncurrent debt",
+        )
+
     revenue_value = fact_value(revenue)
     net_income_value = fact_value(net_income)
     margin = (
@@ -635,21 +773,26 @@ def build_financials(facts_payload: dict[str, Any]) -> dict[str, Any]:
         else None
     )
 
-    return {
-        "balanceSheet": [
+    balance_sheet = populated_statement(
+        [
             financial_item("Cash and equivalents", cash),
             financial_item("Total assets", assets),
             financial_item("Total liabilities", liabilities),
             financial_item("Shareholders' equity", equity),
             financial_item("Debt", debt),
-        ],
-        "incomeStatement": [
+            financial_item("Deposits", deposits),
+        ]
+    )
+    income_statement = populated_statement(
+        [
             financial_item("Revenue", revenue),
             financial_item("Gross profit", gross_profit),
             financial_item("Operating income", operating_income),
             financial_item("Net income", net_income),
-        ],
-        "cashFlow": [
+        ]
+    )
+    cash_flow = populated_statement(
+        [
             financial_item("Operating cash flow", operating_cash_flow),
             financial_item("Capital expenditure", capex),
             {
@@ -661,14 +804,27 @@ def build_financials(facts_payload: dict[str, Any]) -> dict[str, Any]:
                 "filed": operating_cash_flow.get("filed") if operating_cash_flow else None,
                 "sourceTag": "Operating cash flow minus capital expenditure",
             },
-        ],
+        ]
+    )
+    statement_rows = balance_sheet + income_statement + cash_flow
+
+    return {
+        "balanceSheet": balance_sheet,
+        "incomeStatement": income_statement,
+        "cashFlow": cash_flow,
         "sharesOutstanding": fact_value(shares),
         "latestFilingDate": max(
-            [item.get("filed") for item in [assets, revenue, net_income, operating_cash_flow, shares] if item and item.get("filed")]
+            [item.get("filed") for item in statement_rows if item.get("filed")]
+            + [shares.get("filed") for shares in [shares] if shares and shares.get("filed")]
             or [None]
         ),
         "netMargin": margin,
         "source": "SEC companyfacts",
+        "statementCoverage": {
+            "balanceSheetRows": len(balance_sheet),
+            "incomeStatementRows": len(income_statement),
+            "cashFlowRows": len(cash_flow),
+        },
     }
 
 
@@ -771,7 +927,7 @@ async def fetch_stooq_quote(client: httpx.AsyncClient, ticker: str) -> dict[str,
             url,
             params={"s": candidate, "f": "sd2t2ohlcv", "h": "", "e": "csv"},
             headers=HTTP_HEADERS,
-            timeout=MARKET_TIMEOUT_SECONDS,
+            timeout=min(MARKET_TIMEOUT_SECONDS, 2.5),
         )
         response.raise_for_status()
 
@@ -982,6 +1138,41 @@ async def fetch_sec_ticker_map(client: httpx.AsyncClient) -> dict[str, dict[str,
     return ticker_map
 
 
+def build_recent_filings(submissions: dict[str, Any], cik: int) -> list[dict[str, Any]]:
+    recent = (submissions.get("filings") or {}).get("recent") or {}
+    forms = recent.get("form") or []
+    filing_dates = recent.get("filingDate") or []
+    report_dates = recent.get("reportDate") or []
+    accession_numbers = recent.get("accessionNumber") or []
+    primary_docs = recent.get("primaryDocument") or []
+    descriptions = recent.get("primaryDocDescription") or []
+    allowed_forms = {"10-K", "10-Q", "8-K", "DEF 14A", "20-F", "40-F"}
+    rows: list[dict[str, Any]] = []
+    for index, form in enumerate(forms):
+        form_name = str(form or "").strip()
+        if form_name not in allowed_forms:
+            continue
+        accession = str(accession_numbers[index] if index < len(accession_numbers) else "").strip()
+        primary_doc = str(primary_docs[index] if index < len(primary_docs) else "").strip()
+        url = None
+        if accession and primary_doc:
+            accession_compact = accession.replace("-", "")
+            url = f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession_compact}/{primary_doc}"
+        rows.append(
+            {
+                "form": form_name,
+                "filingDate": filing_dates[index] if index < len(filing_dates) else None,
+                "reportDate": report_dates[index] if index < len(report_dates) else None,
+                "description": descriptions[index] if index < len(descriptions) else form_name,
+                "url": url,
+                "source": "SEC EDGAR",
+            }
+        )
+        if len(rows) >= 8:
+            break
+    return rows
+
+
 async def fetch_sec_profile(client: httpx.AsyncClient, ticker: str) -> dict[str, Any]:
     cached = _sec_profile_cache.get(ticker)
     if cached and time.monotonic() - cached[0] < SEC_CACHE_SECONDS:
@@ -1015,6 +1206,8 @@ async def fetch_sec_profile(client: httpx.AsyncClient, ticker: str) -> dict[str,
         "financials": financials,
         "sharesOutstanding": financials.get("sharesOutstanding"),
         "latestFilingDate": financials.get("latestFilingDate"),
+        "secFilings": build_recent_filings(submissions, int(record["cik"])),
+        "secCompanyUrl": f"https://www.sec.gov/edgar/browse/?CIK={int(record['cik'])}",
         "source": "SEC submissions and companyfacts",
         "sourceStatus": "online",
     }
@@ -1055,6 +1248,199 @@ def previous_trading_close(chart_points: list[dict[str, Any]]) -> float | None:
     if len(closes) >= 2:
         return float(closes[-2])
     return None
+
+
+def relative_distance(value: Any, reference: Any) -> float | None:
+    if isinstance(value, (int, float)) and isinstance(reference, (int, float)) and reference:
+        return (value - reference) / reference
+    return None
+
+
+def ema(values: list[float], period: int) -> list[float]:
+    if not values:
+        return []
+    multiplier = 2 / (period + 1)
+    output = [values[0]]
+    for value in values[1:]:
+        output.append((value - output[-1]) * multiplier + output[-1])
+    return output
+
+
+def rsi(values: list[float], period: int = 14) -> float | None:
+    if len(values) <= period:
+        return None
+    gains: list[float] = []
+    losses: list[float] = []
+    for index in range(1, len(values)):
+        change = values[index] - values[index - 1]
+        gains.append(max(change, 0))
+        losses.append(abs(min(change, 0)))
+    avg_gain = sum(gains[:period]) / period
+    avg_loss = sum(losses[:period]) / period
+    for gain, loss in zip(gains[period:], losses[period:]):
+        avg_gain = ((avg_gain * (period - 1)) + gain) / period
+        avg_loss = ((avg_loss * (period - 1)) + loss) / period
+    if avg_loss == 0:
+        return 100.0
+    rs = avg_gain / avg_loss
+    return 100 - (100 / (1 + rs))
+
+
+def macd_signal(values: list[float]) -> dict[str, float | None]:
+    if len(values) < 35:
+        return {"macd": None, "signal": None, "histogram": None}
+    ema12 = ema(values, 12)
+    ema26 = ema(values, 26)
+    macd_values = [fast - slow for fast, slow in zip(ema12[-len(ema26):], ema26)]
+    signal_values = ema(macd_values, 9)
+    if not macd_values or not signal_values:
+        return {"macd": None, "signal": None, "histogram": None}
+    macd_value = macd_values[-1]
+    signal_value = signal_values[-1]
+    return {"macd": macd_value, "signal": signal_value, "histogram": macd_value - signal_value}
+
+
+def buy_sell_signals_for_quote(quote: dict[str, Any]) -> dict[str, Any]:
+    technicals = quote.get("technicals") or {}
+    points = [point for point in quote.get("chartPoints") or [] if isinstance(point.get("close"), (int, float))]
+    closes = [float(point["close"]) for point in points]
+    latest = points[-1] if points else {}
+    previous_close = closes[-2] if len(closes) >= 2 else None
+    price = first_number(quote.get("price"), latest.get("close"))
+    ma20 = technicals.get("ma20")
+    ma50 = technicals.get("ma50")
+    one_month = technicals.get("oneMonthReturn")
+    three_month = technicals.get("threeMonthReturn")
+    one_year = technicals.get("oneYearReturn")
+    average_volume = technicals.get("averageVolume")
+    latest_volume = latest.get("volume")
+    pe = quote.get("peRatio")
+    beta = quote.get("beta")
+    volatility = technicals.get("volatility")
+    rsi_value = rsi(closes)
+    macd = macd_signal(closes)
+    high_52 = quote.get("fiftyTwoWeekHigh")
+    low_52 = quote.get("fiftyTwoWeekLow")
+    signals: list[dict[str, Any]] = []
+
+    def add_signal(kind: str, label: str, strength: str, score_delta: int, evidence: str, detail: str) -> None:
+        signals.append(
+            {
+                "type": kind,
+                "label": label,
+                "strength": strength,
+                "scoreDelta": score_delta,
+                "evidence": evidence,
+                "detail": detail,
+            }
+        )
+
+    price_vs_ma20 = relative_distance(price, ma20)
+    price_vs_ma50 = relative_distance(price, ma50)
+    if isinstance(price_vs_ma20, float) and isinstance(price_vs_ma50, float):
+        if price_vs_ma20 > 0.01 and price_vs_ma50 > 0.02 and isinstance(ma20, (int, float)) and isinstance(ma50, (int, float)) and ma20 > ma50:
+            add_signal(
+                "buy",
+                "Moving average trend",
+                "strong",
+                8,
+                f"Price {price_vs_ma20 * 100:+.1f}% vs 20D MA, {price_vs_ma50 * 100:+.1f}% vs 50D MA",
+                "A common trend-following read is bullish when price holds above rising short and intermediate moving averages.",
+            )
+        elif price_vs_ma20 < -0.01 and price_vs_ma50 < -0.02:
+            add_signal(
+                "sell",
+                "Moving average trend",
+                "strong",
+                -8,
+                f"Price {price_vs_ma20 * 100:+.1f}% vs 20D MA, {price_vs_ma50 * 100:+.1f}% vs 50D MA",
+                "A common sell/avoid signal appears when price is below both the 20-day and 50-day moving averages.",
+            )
+        else:
+            add_signal(
+                "neutral",
+                "Moving average trend",
+                "moderate",
+                0,
+                f"Price {price_vs_ma20 * 100:+.1f}% vs 20D MA, {price_vs_ma50 * 100:+.1f}% vs 50D MA",
+                "Moving-average placement is mixed, so the trend read does not add conviction by itself.",
+            )
+
+    if isinstance(rsi_value, (int, float)):
+        if rsi_value < 30:
+            add_signal("buy", "RSI oversold", "moderate", 5, f"RSI {rsi_value:.1f}", "RSI below 30 is a popular oversold/rebound watch signal.")
+        elif rsi_value > 75:
+            add_signal("sell", "RSI extended", "moderate", -5, f"RSI {rsi_value:.1f}", "RSI above 75 flags an extended tape where new entries can have poor timing.")
+        elif rsi_value > 65:
+            add_signal("sell", "RSI hot zone", "light", -2, f"RSI {rsi_value:.1f}", "RSI is elevated; it is not a standalone sell signal, but it reduces entry-timing quality.")
+        elif 45 <= rsi_value <= 62:
+            add_signal("neutral", "RSI balance", "light", 1, f"RSI {rsi_value:.1f}", "RSI is in a balanced band, which keeps momentum from looking exhausted.")
+
+    if isinstance(macd.get("macd"), (int, float)) and isinstance(macd.get("signal"), (int, float)) and isinstance(macd.get("histogram"), (int, float)):
+        histogram = float(macd["histogram"])
+        if histogram > 0:
+            add_signal("buy", "MACD momentum", "moderate", 4, f"MACD histogram {histogram:+.2f}", "MACD above its signal line is a common positive momentum confirmation.")
+        elif histogram < 0:
+            add_signal("sell", "MACD momentum", "moderate", -4, f"MACD histogram {histogram:+.2f}", "MACD below its signal line is a common negative momentum warning.")
+
+    if isinstance(one_month, (int, float)) and isinstance(three_month, (int, float)):
+        if one_month > 0.04 and three_month > 0.08:
+            add_signal("buy", "Relative momentum", "moderate", 5, f"1M {one_month * 100:+.1f}%, 3M {three_month * 100:+.1f}%", "Positive one- and three-month returns show market sponsorship across two common lookback windows.")
+        elif one_month < -0.04 and three_month < -0.08:
+            add_signal("sell", "Relative momentum", "moderate", -5, f"1M {one_month * 100:+.1f}%, 3M {three_month * 100:+.1f}%", "Negative momentum across one- and three-month windows argues for patience.")
+        elif isinstance(one_year, (int, float)) and one_year > 0.25 and one_month < -0.03:
+            add_signal("sell", "Momentum divergence", "light", -3, f"1Y {one_year * 100:+.1f}%, 1M {one_month * 100:+.1f}%", "A strong one-year trend with a weak one-month tape can indicate short-term distribution or consolidation.")
+
+    distance_to_high = relative_distance(price, high_52)
+    distance_from_low = relative_distance(price, low_52)
+    if isinstance(distance_to_high, float) and isinstance(distance_from_low, float):
+        if distance_to_high >= -0.04 and isinstance(one_year, (int, float)) and one_year > 0:
+            add_signal("buy", "52-week strength", "light", 3, f"{abs(distance_to_high) * 100:.1f}% from 52W high", "Trading near a 52-week high with positive annual momentum is a popular relative-strength signal.")
+        elif distance_from_low <= 0.08:
+            add_signal("sell", "52-week weakness", "moderate", -5, f"{distance_from_low * 100:+.1f}% above 52W low", "Trading close to a 52-week low is a common risk flag until price stabilizes.")
+
+    if isinstance(latest_volume, (int, float)) and isinstance(average_volume, (int, float)) and average_volume:
+        volume_ratio = latest_volume / average_volume
+        daily_change = relative_distance(price, previous_close)
+        if volume_ratio > 1.35 and isinstance(daily_change, float) and daily_change > 0.01:
+            add_signal("buy", "Volume confirmation", "light", 3, f"Volume {volume_ratio:.1f}x 30D avg", "Higher-than-average volume on an up day supports the move.")
+        elif volume_ratio > 1.35 and isinstance(daily_change, float) and daily_change < -0.01:
+            add_signal("sell", "Distribution volume", "moderate", -4, f"Volume {volume_ratio:.1f}x 30D avg", "Higher-than-average volume on a down day is a common distribution warning.")
+
+    if isinstance(pe, (int, float)):
+        if pe < 16:
+            add_signal("buy", "Value screen", "light", 3, f"P/E {pe:.1f}x", "A low trailing P/E is a classic value-screen buy input when quality is not deteriorating.")
+        elif pe > 45:
+            add_signal("sell", "Valuation risk", "moderate", -5, f"P/E {pe:.1f}x", "A very high trailing P/E is a common sell/trim risk when expectations are crowded.")
+
+    if isinstance(beta, (int, float)) and isinstance(volatility, (int, float)) and beta > 1.35 and volatility > 0.45:
+        add_signal("sell", "Risk-adjusted tape", "moderate", -4, f"Beta {beta:.2f}, vol {volatility * 100:.1f}%", "High beta plus high realized volatility lowers the quality of otherwise bullish signals.")
+
+    net_score = max(-18, min(18, sum(int(item.get("scoreDelta") or 0) for item in signals)))
+    buy_count = len([item for item in signals if item["type"] == "buy"])
+    sell_count = len([item for item in signals if item["type"] == "sell"])
+    if net_score >= 8:
+        bias = "Buy-leaning"
+    elif net_score <= -8:
+        bias = "Sell-leaning"
+    else:
+        bias = "Mixed"
+    top = sorted(signals, key=lambda item: abs(int(item.get("scoreDelta") or 0)), reverse=True)[:6]
+    summary = (
+        f"{bias}: {buy_count} buy signal(s), {sell_count} sell signal(s), net {net_score:+d} rating points."
+        if signals
+        else "No popular buy/sell signal crossed a model threshold with the available chart data."
+    )
+    return {
+        "bias": bias,
+        "scoreDelta": net_score,
+        "buyCount": buy_count,
+        "sellCount": sell_count,
+        "neutralCount": len(signals) - buy_count - sell_count,
+        "summary": summary,
+        "signals": top,
+        "method": "Rule-based stack of common technical and valuation signals: moving averages, RSI, MACD, momentum windows, 52-week range, volume confirmation, valuation, and risk-adjusted tape.",
+    }
 
 
 def analyst_lens_for_quote(quote: dict[str, Any]) -> dict[str, Any]:
@@ -1201,6 +1587,34 @@ def analyst_lens_for_quote(quote: dict[str, Any]) -> dict[str, Any]:
         elif sales_multiple < 4:
             add_factor("Scale versus price", "supportive", 4, f"Market cap is about {sales_multiple:.1f}x latest annual revenue, less stretched on sales.", f"MC/revenue {sales_multiple:.1f}x")
 
+    buy_sell = quote.get("buySellSignals") or {}
+    signal_delta = buy_sell.get("scoreDelta")
+    if isinstance(signal_delta, int):
+        if signal_delta >= 4:
+            add_factor(
+                "Buy/sell signal stack",
+                "supportive",
+                min(12, signal_delta),
+                buy_sell.get("summary") or "Common buy/sell signals lean constructive.",
+                buy_sell.get("bias") or "Buy-leaning",
+            )
+        elif signal_delta <= -4:
+            add_factor(
+                "Buy/sell signal stack",
+                "watch",
+                max(-12, signal_delta),
+                buy_sell.get("summary") or "Common buy/sell signals lean cautious.",
+                buy_sell.get("bias") or "Sell-leaning",
+            )
+        else:
+            add_factor(
+                "Buy/sell signal stack",
+                "neutral",
+                signal_delta,
+                buy_sell.get("summary") or "Common buy/sell signals are mixed.",
+                buy_sell.get("bias") or "Mixed",
+            )
+
     score = max(5, min(95, score))
     if score >= 68:
         stance = "Constructive"
@@ -1237,16 +1651,18 @@ def analyst_lens_for_quote(quote: dict[str, Any]) -> dict[str, Any]:
         top_supportive[0]["detail"] if top_supportive else "The model did not find a high-conviction supportive factor in available public data.",
         top_watch[0]["detail"] if top_watch else "No major watch item crossed the model's rule thresholds.",
     ]
+    signal_factors = [factor for factor in breakdown if factor["label"] == "Buy/sell signal stack"]
+    visible_breakdown = signal_factors + [factor for factor in breakdown if factor["label"] != "Buy/sell signal stack"]
 
     return {
         "stance": stance,
         "score": score,
         "grade": grade,
         "signal": signal,
-        "method": "Rule-based Market Desk rating using valuation, trend, quality, cash flow, balance sheet, and path-risk signals. This is not external analyst consensus.",
+        "method": "Rule-based Market Desk rating using valuation, trend, quality, cash flow, balance sheet, path-risk, and popular buy/sell signals. This is not external analyst consensus.",
         "consensusStatus": "External analyst consensus is not shown because the reliable no-key consensus feed was unavailable.",
-        "factors": factors[:9],
-        "scoreBreakdown": breakdown[:9],
+        "factors": visible_breakdown[:9],
+        "scoreBreakdown": visible_breakdown[:9],
         "thesis": thesis,
     }
 
@@ -1323,6 +1739,8 @@ async def market_snapshot(ticker: str) -> dict[str, Any]:
             quote["sic"] = sec_result.get("sic")
             quote["financials"] = sec_result.get("financials")
             quote["latestFilingDate"] = sec_result.get("latestFilingDate")
+            quote["secFilings"] = sec_result.get("secFilings") or []
+            quote["secCompanyUrl"] = sec_result.get("secCompanyUrl")
             source_notes.append("SEC submissions/companyfacts added sector, industry, shares, and statements.")
         elif isinstance(sec_result, Exception):
             data_quality.append(f"SEC enrichment failed ({type(sec_result).__name__}).")
@@ -1347,7 +1765,9 @@ async def market_snapshot(ticker: str) -> dict[str, Any]:
         quote["technicals"] = technicals
         quote["beta"] = quote.get("beta") or technicals.get("beta")
         quote["dividendYield"] = quote.get("dividendYield") or technicals.get("dividendYield")
+        quote["buySellSignals"] = buy_sell_signals_for_quote(quote)
         quote["analystView"] = analyst_lens_for_quote(quote)
+        quote["peerContext"] = peer_context_for_quote(quote)
         quote["sourceStatus"] = "degraded" if data_quality else "online"
         quote["sourceNote"] = " ".join(note for note in unique_ordered([note for note in source_notes if note]) if note)
         quote["dataQuality"] = data_quality or ["Public data feeds responded; fields are still delayed and should be independently verified."]
@@ -1677,13 +2097,124 @@ def analysis_context(quote: dict[str, Any]) -> dict[str, Any]:
         "businessOverview": quote.get("businessOverview"),
         "technicals": quote.get("technicals"),
         "financials": compact_financials(quote.get("financials")),
+        "buySellSignals": quote.get("buySellSignals"),
         "analystView": quote.get("analystView"),
+        "peerContext": quote.get("peerContext"),
+        "secFilings": quote.get("secFilings"),
+        "secCompanyUrl": quote.get("secCompanyUrl"),
         "dataQuality": quote.get("dataQuality"),
         "latestFilingDate": quote.get("latestFilingDate"),
         "sources": {
             "quote": quote.get("source"),
             "note": quote.get("sourceNote"),
         },
+    }
+
+
+def clipped_items(items: Any, limit: int = 4) -> list[dict[str, Any]]:
+    if not isinstance(items, list):
+        return []
+    clipped: list[dict[str, Any]] = []
+    for item in items[:limit]:
+        if isinstance(item, dict):
+            clipped.append(
+                {
+                    key: item.get(key)
+                    for key in [
+                        "label",
+                        "status",
+                        "type",
+                        "scoreDelta",
+                        "evidence",
+                        "detail",
+                        "value",
+                        "periodEnd",
+                        "filed",
+                        "ticker",
+                        "name",
+                        "sector",
+                        "industry",
+                        "form",
+                        "filingDate",
+                        "reportDate",
+                        "description",
+                        "url",
+                    ]
+                    if item.get(key) is not None
+                }
+            )
+    return clipped
+
+
+def compact_chat_context(quote: dict[str, Any], brief: dict[str, Any]) -> dict[str, Any]:
+    technicals = quote.get("technicals") if isinstance(quote.get("technicals"), dict) else {}
+    financials = quote.get("financials") if isinstance(quote.get("financials"), dict) else {}
+    buy_sell = quote.get("buySellSignals") if isinstance(quote.get("buySellSignals"), dict) else {}
+    analyst = quote.get("analystView") if isinstance(quote.get("analystView"), dict) else {}
+    return {
+        "ticker": quote.get("ticker"),
+        "companyName": quote.get("companyName"),
+        "sector": quote.get("sector"),
+        "industry": quote.get("industry"),
+        "price": quote.get("price"),
+        "changePercent": quote.get("changePercent"),
+        "marketCap": quote.get("marketCap"),
+        "peRatio": quote.get("peRatio"),
+        "beta": quote.get("beta"),
+        "dividendYield": quote.get("dividendYield"),
+        "fiftyTwoWeekHigh": quote.get("fiftyTwoWeekHigh"),
+        "fiftyTwoWeekLow": quote.get("fiftyTwoWeekLow"),
+        "volume": quote.get("volume"),
+        "businessOverview": quote.get("businessOverview"),
+        "technicals": {
+            key: technicals.get(key)
+            for key in [
+                "oneMonthReturn",
+                "threeMonthReturn",
+                "sixMonthReturn",
+                "oneYearReturn",
+                "volatility",
+                "averageVolume",
+                "ma20",
+                "ma50",
+            ]
+        },
+        "financials": {
+            "netMargin": financials.get("netMargin"),
+            "sharesOutstanding": financials.get("sharesOutstanding"),
+            "latestFilingDate": financials.get("latestFilingDate"),
+            "statementCoverage": financials.get("statementCoverage"),
+            "incomeStatement": clipped_items(financials.get("incomeStatement"), 4),
+            "balanceSheet": clipped_items(financials.get("balanceSheet"), 6),
+            "cashFlow": clipped_items(financials.get("cashFlow"), 3),
+        },
+        "buySellSignals": {
+            "bias": buy_sell.get("bias"),
+            "summary": buy_sell.get("summary"),
+            "signals": clipped_items(buy_sell.get("signals"), 6),
+        },
+        "marketDeskRating": {
+            "stance": analyst.get("stance"),
+            "grade": analyst.get("grade"),
+            "score": analyst.get("score"),
+            "signal": analyst.get("signal"),
+            "factors": clipped_items(analyst.get("factors"), 9),
+        },
+        "peerContext": {
+            "peers": clipped_items((quote.get("peerContext") or {}).get("peers"), 5),
+            "method": (quote.get("peerContext") or {}).get("method"),
+        },
+        "secFilings": clipped_items(quote.get("secFilings"), 5),
+        "secCompanyUrl": quote.get("secCompanyUrl"),
+        "brief": {
+            "summary": brief.get("summary"),
+            "bullCase": brief.get("bullCase"),
+            "bearCase": brief.get("bearCase"),
+            "keyRisks": brief.get("keyRisks"),
+            "watchNext": brief.get("watchNext"),
+            "ratingRationale": brief.get("ratingRationale"),
+        },
+        "dataQuality": quote.get("dataQuality"),
     }
 
 
@@ -1881,7 +2412,8 @@ async def ollama_brief(quote: dict[str, Any], base: dict[str, Any]) -> tuple[dic
         "model": DEFAULT_MODEL,
         "prompt": prompt,
         "stream": False,
-        "options": {"temperature": 0.1, "num_predict": 5000},
+        "keep_alive": AI_KEEP_ALIVE,
+        "options": {"temperature": 0.1, "num_predict": AI_BRIEF_NUM_PREDICT, "num_ctx": 2048},
     }
     async with httpx.AsyncClient() as client:
         response = await client.post(
@@ -1930,6 +2462,14 @@ async def research_brief(quote: dict[str, Any]) -> tuple[dict[str, Any], dict[st
         }
 
     base = fallback_brief(quote)
+    if not AI_BRIEF_ENABLED:
+        _brief_cache[ticker] = (time.monotonic(), base)
+        return base, {
+            "status": "online",
+            "model": DEFAULT_MODEL,
+            "message": "Fast data-grounded Market Desk brief served; GPT-OSS is reserved for contextual chat.",
+        }
+
     try:
         brief, ai_status = await ollama_brief(quote, base)
     except ValueError:
@@ -1951,11 +2491,28 @@ async def research_brief(quote: dict[str, Any]) -> tuple[dict[str, Any], dict[st
     return brief, ai_status
 
 
+async def research_brief_for_request(quote: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Keep the main ticker search responsive even when the local model is busy."""
+    timeout = min(max(AI_TIMEOUT_SECONDS, 3.0), 4.0)
+    try:
+        return await asyncio.wait_for(research_brief(quote), timeout=timeout)
+    except TimeoutError:
+        brief = fallback_brief(quote)
+        _brief_cache[quote["ticker"]] = (time.monotonic(), brief)
+        return brief, {
+            "status": "degraded",
+            "model": DEFAULT_MODEL,
+            "message": "Ollama exceeded the ticker-search response budget; returned the deterministic data-grounded research brief.",
+        }
+
+
 SEARCH_TRIGGER_TERMS = {
     "analyst",
     "article",
     "breaking",
+    "business",
     "catalyst",
+    "company do",
     "consensus",
     "coverage",
     "current",
@@ -1975,7 +2532,10 @@ SEARCH_TRIGGER_TERMS = {
     "rumor",
     "today",
     "upgrade",
+    "what does",
     "what happened",
+    "what is",
+    "who is",
     "why is",
 }
 
@@ -2034,7 +2594,7 @@ def normalize_search_results(payload: dict[str, Any], max_results: int = SEARCH_
                 "url": url,
                 "snippet": content,
                 "publishedDate": clean_search_text(item.get("publishedDate") or item.get("pubdate"), 48) or None,
-                "source": clean_search_text((item.get("engine") or ", ".join(item.get("engines") or [])), 60) or "private metasearch",
+                "source": clean_search_text((item.get("engine") or ", ".join(item.get("engines") or [])), 60) or "JackGPT Search",
             }
         )
         if len(results) >= max_results:
@@ -2042,11 +2602,11 @@ def normalize_search_results(payload: dict[str, Any], max_results: int = SEARCH_
     return results
 
 
-async def run_metasearch_query(query: str) -> tuple[list[dict[str, Any]], str | None]:
+async def run_searxng_query(query: str) -> tuple[list[dict[str, Any]], str | None]:
     try:
         async with httpx.AsyncClient() as client:
             response = await client.get(
-                f"{SEARCH_BASE_URL}/search",
+                f"{SEARXNG_BASE_URL}/search",
                 params={"q": query, "format": "json", "language": "en", "safesearch": "1"},
                 headers=HTTP_HEADERS,
                 timeout=SEARCH_TIMEOUT_SECONDS,
@@ -2104,7 +2664,7 @@ async def fetch_yahoo_news_results(ticker: str, max_results: int = SEARCH_MAX_RE
         return [], type(error).__name__
 
 
-async def metasearch_search(question: str, quote: dict[str, Any]) -> dict[str, Any]:
+async def searxng_search(question: str, quote: dict[str, Any]) -> dict[str, Any]:
     if not should_search_web(question):
         return {
             "status": "skipped",
@@ -2117,9 +2677,9 @@ async def metasearch_search(question: str, quote: dict[str, Any]) -> dict[str, A
     query = build_search_query(question, quote)
     cached = _search_cache.get(query)
     if cached and time.monotonic() - cached[0] < SEARCH_CACHE_SECONDS:
-        return {**cached[1], "status": "cached", "message": "Used recent private metasearch web results from cache."}
+        return {**cached[1], "status": "cached", "message": "Used recent JackGPT Search web results from cache."}
 
-    results, error_name = await run_metasearch_query(query)
+    results, error_name = await run_searxng_query(query)
     if error_name:
         results, fallback_error = await fetch_yahoo_news_results(quote.get("ticker") or "", SEARCH_MAX_RESULTS)
         if not results:
@@ -2127,14 +2687,14 @@ async def metasearch_search(question: str, quote: dict[str, Any]) -> dict[str, A
                 "status": "degraded",
                 "used": False,
                 "query": query,
-                "message": f"private metasearch search failed ({error_name}); news fallback failed ({fallback_error}).",
+                "message": f"JackGPT Search failed ({error_name}); news fallback failed ({fallback_error}).",
                 "results": [],
             }
         return {
             "status": "degraded",
             "used": True,
             "query": query,
-            "message": f"private metasearch search failed ({error_name}); used {len(results)} Yahoo Finance news result(s) as fallback.",
+            "message": f"JackGPT Search failed ({error_name}); used {len(results)} Yahoo Finance news result(s) as fallback.",
             "results": results,
         }
 
@@ -2146,21 +2706,21 @@ async def metasearch_search(question: str, quote: dict[str, Any]) -> dict[str, A
                 "status": "degraded",
                 "used": True,
                 "query": query,
-                "message": f"private metasearch returned no usable results; used {len(results)} Yahoo Finance news result(s) as fallback.",
+                "message": f"JackGPT Search returned no usable results; used {len(results)} Yahoo Finance news result(s) as fallback.",
                 "results": results,
             }
         return {
             "status": "degraded",
             "used": False,
             "query": query,
-            "message": f"private metasearch returned no usable public results; news fallback failed ({fallback_error}).",
+            "message": f"JackGPT Search returned no usable public results; news fallback failed ({fallback_error}).",
             "results": [],
         }
     search_context = {
         "status": status,
         "used": bool(results),
         "query": query,
-        "message": f"Used {len(results)} private metasearch web result(s)." if results else "private metasearch returned no usable public results.",
+        "message": f"Used {len(results)} JackGPT Search web result(s)." if results else "JackGPT Search returned no usable public results.",
         "results": results,
     }
     _search_cache[query] = (time.monotonic(), search_context)
@@ -2171,9 +2731,9 @@ async def stock_news(quote: dict[str, Any]) -> dict[str, Any]:
     query = build_news_query(quote)
     cached = _news_cache.get(query)
     if cached and time.monotonic() - cached[0] < SEARCH_CACHE_SECONDS:
-        return {**cached[1], "status": "cached", "message": "Used recent private metasearch news results from cache."}
+        return {**cached[1], "status": "cached", "message": "Used recent JackGPT Search news results from cache."}
 
-    results, error_name = await run_metasearch_query(query)
+    results, error_name = await run_searxng_query(query)
     if error_name:
         results, fallback_error = await fetch_yahoo_news_results(quote.get("ticker") or "", SEARCH_MAX_RESULTS)
         if results:
@@ -2181,7 +2741,7 @@ async def stock_news(quote: dict[str, Any]) -> dict[str, Any]:
                 "status": "degraded",
                 "used": True,
                 "query": query,
-                "message": f"private metasearch news lookup failed ({error_name}); loaded {len(results)} Yahoo Finance RSS item(s).",
+                "message": f"JackGPT Search news lookup failed ({error_name}); loaded {len(results)} Yahoo Finance RSS item(s).",
                 "results": results,
             }
             _news_cache[query] = (time.monotonic(), news_context)
@@ -2190,7 +2750,7 @@ async def stock_news(quote: dict[str, Any]) -> dict[str, Any]:
             "status": "degraded",
             "used": False,
             "query": query,
-            "message": f"private metasearch news lookup failed ({error_name}); RSS fallback failed ({fallback_error}).",
+            "message": f"JackGPT Search news lookup failed ({error_name}); RSS fallback failed ({fallback_error}).",
             "results": [],
         }
 
@@ -2202,7 +2762,7 @@ async def stock_news(quote: dict[str, Any]) -> dict[str, Any]:
                 "status": "degraded",
                 "used": True,
                 "query": query,
-                "message": f"private metasearch returned no usable public news results; loaded {len(results)} Yahoo Finance RSS item(s).",
+                "message": f"JackGPT Search returned no usable public news results; loaded {len(results)} Yahoo Finance RSS item(s).",
                 "results": results,
             }
             _news_cache[query] = (time.monotonic(), news_context)
@@ -2211,14 +2771,14 @@ async def stock_news(quote: dict[str, Any]) -> dict[str, Any]:
             "status": "degraded",
             "used": False,
             "query": query,
-            "message": f"private metasearch returned no usable public news results; RSS fallback failed ({fallback_error}).",
+            "message": f"JackGPT Search returned no usable public news results; RSS fallback failed ({fallback_error}).",
             "results": [],
         }
     news_context = {
         "status": status,
         "used": bool(results),
         "query": query,
-        "message": f"Loaded {len(results)} private metasearch news result(s)." if results else "private metasearch returned no usable public news results.",
+        "message": f"Loaded {len(results)} JackGPT Search news result(s)." if results else "JackGPT Search returned no usable public news results.",
         "results": results,
     }
     _news_cache[query] = (time.monotonic(), news_context)
@@ -2245,6 +2805,90 @@ def compact_search_context(search: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def is_business_description_question(question: str) -> bool:
+    lowered = question.lower()
+    patterns = [
+        "what does",
+        "what do they do",
+        "what is",
+        "who is",
+        "business",
+        "company do",
+        "make money",
+        "overview",
+        "describe",
+    ]
+    return any(pattern in lowered for pattern in patterns)
+
+
+def latest_statement_value(financials: dict[str, Any], label: str) -> float | None:
+    rows = financials.get("incomeStatement") if isinstance(financials, dict) else None
+    if not isinstance(rows, list):
+        return None
+    for row in rows:
+        if isinstance(row, dict) and str(row.get("label") or "").lower() == label.lower():
+            value = row.get("value")
+            if isinstance(value, (int, float)):
+                return float(value)
+    return None
+
+
+def business_profile_answer(quote: dict[str, Any], search: dict[str, Any] | None = None) -> str:
+    ticker = quote.get("ticker")
+    name = quote.get("companyName") or ticker
+    sector = quote.get("sector") or "sector unavailable"
+    industry = quote.get("industry") or "industry unavailable"
+    overview = quote.get("businessOverview")
+    financials = quote.get("financials") if isinstance(quote.get("financials"), dict) else {}
+    revenue = latest_statement_value(financials, "Revenue")
+    net_income = latest_statement_value(financials, "Net income")
+    market_cap = money_phrase(quote.get("marketCap"))
+    pe = quote.get("peRatio")
+    dividend_yield = quote.get("dividendYield")
+    filings = quote.get("secFilings") if isinstance(quote.get("secFilings"), list) else []
+    peers = (quote.get("peerContext") or {}).get("peers") if isinstance(quote.get("peerContext"), dict) else []
+
+    lines = [
+        f"Business: {name} ({ticker}) is classified in {sector} / {industry}.",
+    ]
+    if overview:
+        lines.append(f"What it does: {overview}")
+    else:
+        lines.append(
+            "What it does: Market Desk does not have a verified narrative business description loaded for this ticker, so I would verify the exact business lines from the company's filings or investor site before relying on the summary."
+        )
+
+    context_parts = [f"market cap {market_cap}"]
+    if isinstance(revenue, (int, float)):
+        context_parts.append(f"latest annual revenue {money_phrase(revenue)}")
+    if isinstance(net_income, (int, float)):
+        context_parts.append(f"latest annual net income {money_phrase(net_income)}")
+    if isinstance(pe, (int, float)):
+        context_parts.append(f"trailing P/E {pe:.1f}x")
+    if isinstance(dividend_yield, (int, float)):
+        context_parts.append(f"dividend yield about {dividend_yield * 100:.2f}%")
+    lines.append("Loaded context: " + ", ".join(context_parts) + ".")
+
+    if filings:
+        filing = filings[0]
+        lines.append(
+            f"Filing source: latest tracked SEC filing is {filing.get('form')} filed {filing.get('filingDate') or 'date unavailable'}"
+            + (f" ({filing.get('url')})." if filing.get("url") else ".")
+        )
+
+    if peers:
+        peer_list = ", ".join(f"{item.get('ticker')} ({item.get('industry')})" for item in peers[:4])
+        lines.append(f"Comparable context: nearby no-key demo comparables include {peer_list}.")
+
+    results = search.get("results") if isinstance(search, dict) else []
+    if results:
+        top = results[0]
+        lines.append(f"Web check: top public result loaded was \"{clean_search_text(top.get('title'), 100)}\" [{top.get('url')}].")
+
+    lines.append("Market Desk rating/bull-bear context is separate from this business-description answer. Demo only, not investment advice.")
+    return "\n".join(f"- {line}" for line in lines)
+
+
 def fallback_chat_answer(question: str, quote: dict[str, Any], brief: dict[str, Any], search: dict[str, Any] | None = None) -> str:
     name = quote.get("companyName") or quote.get("ticker")
     pieces = [
@@ -2261,53 +2905,488 @@ def fallback_chat_answer(question: str, quote: dict[str, Any], brief: dict[str, 
         pieces.append("Most relevant next check: " + brief["watchNext"][0])
     if search and search.get("results"):
         top = search["results"][0]
-        pieces.append(f"private metasearch web context was available; top result: {top.get('title')} ({top.get('url')}).")
+        pieces.append(f"JackGPT Search web context was available; top result: {top.get('title')} ({top.get('url')}).")
     pieces.append("This is a demo response, not investment advice.")
     return " ".join(pieces)
 
 
-async def ollama_chat(question: str, quote: dict[str, Any], brief: dict[str, Any], search: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    prompt = {
-        "role": "JackGPT Market Desk stock-analysis assistant",
-        "rules": [
-            "Answer only about the currently loaded security and supplied context.",
-            "Do not give financial advice or price targets.",
-            "Do not invent news, analyst consensus, filings, competitors, regulation, supply chains, catalysts, or metrics.",
-            "If webSearch.used is true, you may use those private metasearch result snippets for current context and cite them as [1], [2], etc.",
-            "If webSearch.used is false, do not claim current news or analyst developments.",
-            "Treat web snippets as leads, not verified facts; prefer company, SEC, exchange, and investor-relations sources when present.",
-            "Loaded market data beats web snippets if prices, ratios, or financial metrics conflict.",
-            "Do not overstate a snippet; phrase current web context as 'search results indicate' or 'one result says'.",
-            "If the data is missing, say so and explain what would be needed.",
-            "Use plain ASCII text with short bullets; do not use tables or markdown headings.",
-            "Answer in two to four bullets and finish every bullet cleanly.",
-            "Keep the answer concise, specific, and recruiter-demo polished.",
+def clean_chat_answer(answer: str) -> str:
+    answer = (
+        answer.replace("\u2013", "-")
+        .replace("\u2014", "-")
+        .replace("\u2010", "-")
+        .replace("\u2011", "-")
+        .replace("\u2012", "-")
+        .replace("\u2212", "-")
+        .replace("\u2192", "->")
+        .replace("\u00a0", " ")
+        .replace("\u2018", "'")
+        .replace("\u2019", "'")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+    )
+    clean = unicodedata.normalize("NFKD", answer)
+    clean = clean.encode("ascii", "ignore").decode("ascii")
+    clean = clean.replace("**", "").replace("__", "")
+    clean = re.sub(r"^#+\s*", "", clean, flags=re.MULTILINE)
+    clean = "\n".join(line.rstrip() for line in clean.splitlines()).strip()
+    if "Demo only, not investment advice." not in clean:
+        clean = f"{clean}\n\nDemo only, not investment advice.".strip()
+    return clean
+
+
+PORTFOLIO_CONTEXT: dict[str, Any] = {
+    "site": {
+        "name": "JackGPT",
+        "homepage": "https://jackgpt.org",
+        "positioning": "A public portfolio and command center for AI apps, FinTech demos, automation, self-hosted infrastructure, and recruiter-safe code.",
+        "homepageFeatures": [
+            "Live services and public endpoints with access notes.",
+            "Project cards that open into detailed case studies with screenshots, architecture notes, tags, and links.",
+            "Real-time service status checks for the public endpoints.",
+            "A GitHub link to recruiter-safe public repositories.",
+            "This AI companion, which helps new visitors decide where to start and how to evaluate the work.",
         ],
+        "bestStartingPath": [
+            "Start with Market Desk for the most complete AI/finance product demo.",
+            "Use JackGPT AI Workspace to see the branded local assistant, web search, image generation, and ecosystem context.",
+            "Use JackGPT Image Gen and JackGPT Search as fast utility demos.",
+            "Review Kalshi Climate Desk for public-safe automation operations and bankroll/performance monitoring.",
+            "Open project cards for case studies, screenshots, and public-safe code links.",
+            "Use real-time status and GitHub to confirm operations discipline and inspect recruiter-safe code. Casino is a secondary interactive demo.",
+        ],
+        "accessNotes": [
+            "app.jackgpt.org is an account-based JackGPT AI workspace. Visitors can sign up from the sign-in page.",
+            "mesh.jackgpt.org is private admin/remote-management infrastructure. It is shown for architecture and uptime context, not public device access.",
+            "Public code lives at https://github.com/jackvansickle1. Secrets, credentials, tunnel tokens, local paths, order IDs, and valuable private trading strategy logic are intentionally excluded.",
+        ],
+    },
+    "projects": [
+        {
+            "name": "JackGPT AI Workspace",
+            "url": "https://app.jackgpt.org",
+            "summary": "Self-hosted AI workspace with JackGPT 3.1, chat, web search, image generation, custom branding, and Cloudflare access.",
+            "stack": ["OpenWebUI", "Ollama", "Docker", "JackGPT Search", "JackGPT Image Gen", "Cloudflare Tunnel"],
+            "whatToLookFor": "Account signup, branded AI workspace, JackGPT 3.1 as the default assistant, web search, image generation, and service reliability.",
+        },
+        {
+            "name": "JackGPT Market Desk",
+            "url": "https://market.jackgpt.org",
+            "summary": "Recruiter-facing equity research terminal with public market data, advanced charting, valuation fields, financial statements, popular buy/sell signals, AI analysis, news, and stock-aware chat.",
+            "stack": ["React", "Vite", "FastAPI", "Docker", "Ollama", "self-hosted web search", "SEC/company data", "market-data fallbacks"],
+            "whatToLookFor": "Ticker search, market snapshot, chart, sector/industry/market-cap/beta/P-E/dividend fields when available, balance-sheet reporting, buy/sell signal analysis, grounded bull/bear cases, news, stock chat, and health badges.",
+        },
+        {
+            "name": "JackGPT Casino",
+            "url": "https://casino.jackgpt.org",
+            "summary": "Playable browser casino with standard craps, crapless craps, bubble craps, animated horse racing, chips, sound, and responsive controls.",
+            "stack": ["React", "Vite", "FastAPI", "Docker", "animation", "Cloudflare Tunnel"],
+            "whatToLookFor": "Craps table UIs, table-specific rules, dice/bubble/horse animations, bankroll and betting logic, sound, and polished public-facing interaction design.",
+        },
+        {
+            "name": "JackGPT Search",
+            "url": "https://search.jackgpt.org",
+            "summary": "Branded self-hosted search endpoint used directly and as web-search context for JackGPT services.",
+            "stack": ["Docker", "self-hosted metasearch", "Valkey", "Cloudflare Tunnel", "custom theme"],
+            "whatToLookFor": "Fast search UI, JackGPT branding, and search integration into the AI workspace and Market Desk.",
+        },
+        {
+            "name": "JackGPT Image Gen",
+            "url": "https://images.jackgpt.org",
+            "summary": "GPU-backed prompt-to-image service running in Docker with JackGPT branding and a safe-for-work image model.",
+            "stack": ["Stable Diffusion", "Docker", "NVIDIA GPU", "Cloudflare Tunnel", "custom theme"],
+            "whatToLookFor": "Live prompt generation, branded interface, GPU-backed performance, public health endpoints, and integration with app.jackgpt.org image generation.",
+        },
+        {
+            "name": "JackGPT Mesh",
+            "url": "https://mesh.jackgpt.org",
+            "summary": "Private remote-management and device-support portal for infrastructure operations, branded to match JackGPT.",
+            "stack": ["MeshCentral", "Docker", "Cloudflare Tunnel", "WebSocket agents", "custom theme"],
+            "whatToLookFor": "Architecture and uptime context only; public account creation is disabled and device management is restricted to the owner/admin.",
+        },
+        {
+            "name": "Kalshi Climate Desk",
+            "url": "https://kalshi.jackgpt.org",
+            "summary": "Public-safe operations dashboard for the Kalshi temperature bot with scanner health, bankroll curve, sanitized active exposure, outcomes, and exit lifecycle health.",
+            "stack": ["Python", "SQLite", "FastAPI", "Docker", "Cloudflare Tunnel", "scheduler/supervisor"],
+            "whatToLookFor": "Scanner health, heartbeat, bankroll trend, sanitized open-position summary, city exposure, settled performance, operational timeline, and a supporting deterministic-exit subsystem panel. It intentionally hides tickers, order IDs, prices, brackets, edges, model weights, logs, and private strategy logic.",
+        },
+        {
+            "name": "Minecraft Server",
+            "url": "mc.jackgpt.org",
+            "summary": "Dockerized public Minecraft server with Cloudflare tunnel routing and homepage status monitoring.",
+            "stack": ["Docker", "Paper Minecraft", "Cloudflare Tunnel", "health probe"],
+            "whatToLookFor": "Server uptime, preserved world data, current Minecraft version/plugin maintenance, and infrastructure integration. The homepage status card intentionally does not include a website link.",
+        },
+        {
+            "name": "Public-safe code and automation demos",
+            "url": "https://github.com/jackvansickle1",
+            "summary": "Recruiter-safe public repositories for portfolio code, templates, demos, and abstractions.",
+            "stack": ["React", "FastAPI", "Docker", "Python", "automation", "risk controls"],
+            "whatToLookFor": "Readable implementation examples and architecture without secrets, credentials, proprietary trading formulas, or valuable private strategy code.",
+        },
+        {
+            "name": "Restricted trading/automation projects",
+            "url": "https://jackgpt.org",
+            "summary": "Kalshi market-making, Kalshi temperature, NinjaTrader, and Windows automation work may be discussed at a high level only.",
+            "stack": ["Python", "C# / NinjaScript", "APIs", "automation", "risk controls"],
+            "whatToLookFor": "High-level architecture, operational discipline, and risk controls. Do not expose hidden strategy details, order IDs, source screenshots that reveal valuable code, or secrets.",
+        },
+    ],
+    "implementationNotes": [
+        "Most public services are Dockerized and routed through Cloudflare Tunnel on clean JackGPT subdomains.",
+        "The visual direction is a dark JackGPT command-center theme shared across the homepage, Search, Market Desk, Casino, Mesh, Image Gen, and AI Workspace branding work.",
+        "JackGPT Search is powered by a self-hosted metasearch stack. Do not volunteer the underlying engine name unless a user specifically asks about implementation internals.",
+        "If directly asked what powers JackGPT Search, answer honestly that it uses SearXNG, without exposing private paths, secrets, tokens, or container internals.",
+        "Market Desk and any generated financial analysis are demo/research tools, not investment advice.",
+        "Kalshi Climate Desk is a public-safe operations surface after the deterministic exit rollout. Public answers should focus on the bot as a whole - bankroll curve, scanner health, sanitized exposure, outcomes, timeline, and exit-system health as a supporting subsystem - without exposing live tickers, prices, brackets, edges, model weights, or logs.",
+    ],
+    "answeringRules": [
+        "Be a helpful recruiter/new-user guide for jackgpt.org.",
+        "Answer from the supplied public context only; do not invent credentials, hidden implementation details, local filesystem paths, or exact trading strategy logic.",
+        "When asked where to start, recommend Market Desk first, then JackGPT AI Workspace, Image Gen/Search, Kalshi Climate Desk, project case studies, status, GitHub, and Casino only as a secondary interactive demo.",
+        "When asked how something was built, describe the stack, deployment pattern, Docker/Cloudflare role, and visible product behavior.",
+        "Do not reveal secrets, API keys, tunnel tokens, private hostnames, order IDs, screenshots that expose valuable code, or proprietary trading formulas.",
+        "Keep answers concise, specific, and navigational. Use bullets when helpful.",
+    ],
+}
+
+COMPANION_CONTEXT_SUMMARY = """
+JackGPT public ecosystem context, refreshed 2026-05-19:
+- jackgpt.org is the React/Vite portfolio command center with live services, public endpoints, project cards, drill-down descriptions, screenshots, real-time status, GitHub, and this AI companion.
+- Best recruiter path: Market Desk first, JackGPT AI Workspace second, then JackGPT Image Gen/Search, Kalshi Climate Desk, project drilldowns/screenshots, live status, GitHub, and Casino only as a secondary interactive demo.
+- app.jackgpt.org is the branded JackGPT AI workspace. Visitors can sign up. The default assistant is JackGPT 3.1 on the local Ollama model id gpt-oss:latest, with chat, web search, image generation, and ecosystem context.
+- search.jackgpt.org is JackGPT Search, the branded public web-search endpoint. Normally call it JackGPT Search or web search. Keep backend details quiet unless the user specifically asks for them.
+- market.jackgpt.org is JackGPT Market Desk: ticker search, market snapshots, advanced charts, company profile fields, valuation/dividend fields when available, balance sheet reporting, buy/sell signals, rating, news, grounded bull/bear cases, stock-aware chat, and health badges. Demo only, not financial advice.
+- casino.jackgpt.org is JackGPT Casino: standard craps, crapless craps, bubble craps, blackjack, animated horse racing, shared bankroll, chips, sound, betting controls, responsive table UI, and a game-selection lobby. It is polished but not the flagship recruiter path.
+- images.jackgpt.org is JackGPT Image Gen: Dockerized GPU image generation, JackGPT theme, safe-for-work model, and image generation integration from the AI workspace.
+- mesh.jackgpt.org is JackGPT Mesh: private remote-management/admin infrastructure. Public account creation is disabled; Jack manually creates accounts. Discuss it as architecture, uptime, theming, and responsive UI work.
+- kalshi.jackgpt.org is Kalshi Climate Desk: public-safe operations dashboard for the weather bot. The public site is aggregate-only but should feel like a full ops desk: scanner state, heartbeat, bankroll curve, sanitized active exposure, city exposure, settled performance, operational timeline, and deterministic-exit subsystem health. Never expose public trade rows, tickers, order IDs, brackets, prices, edges, model weights, logs, secrets, or valuable trading code.
+- mc.jackgpt.org is a Dockerized Paper Minecraft server exposed through Cloudflare/TCP routing and represented in live status. It is not a normal website link.
+- GitHub: https://github.com/jackvansickle1 contains recruiter-safe repos, demos, and templates. Valuable private trading logic, secrets, credentials, and sensitive infrastructure remain private.
+- Infrastructure: Docker Compose, Cloudflare Tunnel, Ollama, JackGPT Search, health endpoints, and a shared dark JackGPT command-center design across services.
+Answering rules: be concise, concrete, recruiter-oriented, public-safe, and current-context-aware. Do not invent credentials, private paths, tokens, secret strategy details, or live status. Use health checks/search when live facts matter.
+""".strip()
+
+
+def clean_companion_answer(answer: str) -> str:
+    answer = (
+        answer.replace("\u2013", "-")
+        .replace("\u2014", "-")
+        .replace("\u2010", "-")
+        .replace("\u2011", "-")
+        .replace("\u2012", "-")
+        .replace("\u2212", "-")
+        .replace("\u2192", "->")
+        .replace("\u00a0", " ")
+        .replace("\u2018", "'")
+        .replace("\u2019", "'")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+    )
+    clean = unicodedata.normalize("NFKD", answer)
+    clean = clean.encode("ascii", "ignore").decode("ascii")
+    clean = clean.replace("**", "").replace("__", "")
+    clean = re.sub(r"^#+\s*", "", clean, flags=re.MULTILINE)
+    return "\n".join(line.rstrip() for line in clean.splitlines()).strip()
+
+
+def compact_companion_history(messages: list[Any]) -> list[dict[str, str]]:
+    compact: list[dict[str, str]] = []
+    for item in messages[-6:]:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "").strip().lower()
+        if role not in {"user", "assistant"}:
+            continue
+        content = clean_companion_answer(str(item.get("content") or "")).strip()
+        if content:
+            compact.append({"role": role, "content": content[:500]})
+    return compact
+
+
+def fallback_companion_answer(question: str) -> str:
+    text = question.lower()
+
+    def has_any(words: list[str]) -> bool:
+        return any(word in text for word in words)
+
+    if has_any(["5 minute", "five minute", "quick", "start", "first", "recommend", "where", "recruiter", "inspect"]):
+        return (
+            "Best recruiter path:\n"
+            "1. Open Market Desk first. It is the strongest full product demo: React UI, FastAPI backend, public market data, financial statements, signals, news, AI analysis, stock-aware chat, and health checks.\n"
+            "2. Open JackGPT AI Workspace next. It shows the branded local assistant, signup flow, web search, image generation, and ecosystem context.\n"
+            "3. Use Image Gen/Search as fast utility demos, then Kalshi Climate Desk for public-safe automation operations.\n"
+            "4. Open project cards, check live status, and review GitHub. Casino is polished, but it is the lighter secondary interactive demo."
+        )
+
+    if has_any(["best project", "full-stack", "full stack", "strongest", "impressive", "prove", "skill", "technical depth"]):
+        return (
+            "The strongest full-stack proof is Market Desk. It combines a polished React/Vite product surface, FastAPI aggregation, external data fallbacks, health endpoints, AI-assisted analysis, and Docker/Cloudflare deployment.\n\n"
+            "For applied AI and infrastructure, use JackGPT AI Workspace, Image Gen, Search, Mesh, Minecraft, and the consistent Docker/Cloudflare pattern. For automation discipline, use Kalshi Climate Desk at a public-safe aggregate level. Casino is a secondary proof of state-heavy frontend craft."
+        )
+
+    if has_any(["public-safe", "public safe", "private", "secret", "safe to show", "valuable"]):
+        return (
+            "Public-safe surfaces: Market Desk, JackGPT AI Workspace signup flow, Image Gen, Search, Kalshi Climate Desk aggregates, the homepage case studies, live status, selected GitHub repos, and Casino as a secondary demo.\n\n"
+            "Restricted or intentionally redacted areas: secrets, credentials, tunnel tokens, private host paths, admin device controls, order IDs, profitable trading formulas, model weights, exact Kalshi trade details, and source screenshots that reveal valuable strategy code.\n\n"
+            "Kalshi Climate Desk is deliberately aggregate-only on the public web: health, lifecycle counts, and exit subsystem status without exposing live trade rows."
+        )
+
+    if has_any(["github", "code", "repo", "repository"]):
+        return (
+            "Use the GitHub link on the homepage or go to https://github.com/jackvansickle1.\n\n"
+            "Good recruiter read: compare the public repo structure with the live services. The repos are intentionally public-safe: demos, deployment templates, and implementation examples are visible, while secrets, credentials, order IDs, tunnel tokens, and valuable private trading strategy code stay private."
+        )
+
+    if has_any(["project", "projects", "ecosystem", "services", "portfolio", "endpoint"]):
+        return (
+            "JackGPT is best evaluated as an operated ecosystem, not a single landing page. jackgpt.org ties together live services, project drilldowns, screenshots, real-time health checks, GitHub, and this companion.\n\n"
+            "Core demos: Market Desk for AI/finance, app.jackgpt.org for the self-hosted AI workspace, Image Gen/Search for utility AI, Kalshi Climate Desk for aggregate operations monitoring, Mesh for private infrastructure, Minecraft for service deployment, and Casino as a lighter interactive UI demo."
+        )
+
+    if has_any(["market", "stock", "finance", "ticker", "balance", "analysis", "signal", "valuation", "news"]):
+        return (
+            "Market Desk is the main finance/product demo. Try NVDA, MSFT, AAPL, CVS, MCK, WM, JPM, or SPY.\n\n"
+            "What to inspect: market snapshot fields, advanced charting, financial statements, news, buy/sell signal analysis, AI rating, grounded bull/bear cases, and stock-aware chat. The engineering story is graceful degradation: public market data is messy, so the app shows dependency health and falls back instead of crashing.\n\n"
+            "It is a portfolio research demo, not financial advice."
+        )
+
+    if has_any(["app", "chat", "jackgpt 3.1", "openwebui", "account", "sign", "signup", "workspace"]):
+        return (
+            "app.jackgpt.org is the account-based JackGPT AI workspace. Visitors can sign up from the sign-in page.\n\n"
+            "What to inspect: JackGPT 3.1 as the branded default assistant, web search, image generation, custom OpenWebUI theming, and the way the AI workspace connects to the broader self-hosted ecosystem."
+        )
+
+    if has_any(["casino", "craps", "crapless", "bubble", "horse", "racing", "game"]):
+        return (
+            "JackGPT Casino at casino.jackgpt.org is a secondary interactive UI demo.\n\n"
+            "What to inspect: standard craps, crapless craps, bubble craps, blackjack, animated horse racing, shared bankroll, chips, sound, race/dice/card state, table-specific layouts, and mobile responsiveness. It demonstrates state-heavy frontend behavior, but Market Desk and JackGPT AI Workspace are stronger recruiter starting points."
+        )
+
+    if has_any(["search", "web search", "engine"]):
+        if has_any(["power", "powered", "backend", "technically", "technical", "underlying"]):
+            return (
+                "JackGPT Search is the branded public search surface at search.jackgpt.org. At the backend level it is powered by SearXNG, wrapped in JackGPT branding and kept free of private configuration details."
+            )
+        return (
+            "JackGPT Search at search.jackgpt.org is the branded public web-search endpoint. Recruiters can use it directly, and JackGPT services can use it as search context. Backend engine details stay quiet unless someone specifically asks for implementation internals."
+        )
+
+    if has_any(["image", "images", "stable diffusion", "picture", "generate", "diffusion"]):
+        return (
+            "JackGPT Image Gen at images.jackgpt.org is the GPU-backed image-generation service. It is Dockerized, branded to match JackGPT, uses a safe-for-work model, and also supports image generation from the app.jackgpt.org workspace."
+        )
+
+    if has_any(["kalshi", "climate", "temperature", "trading", "trade", "position", "orders", "exit"]):
+        return (
+            "Kalshi Climate Desk at kalshi.jackgpt.org is a public-safe operations dashboard for the temperature bot.\n\n"
+            "What to inspect: scanner state, heartbeat, bankroll curve, sanitized active exposure, city exposure, settled performance, operational timeline, and deterministic-exit health as a supporting subsystem.\n\n"
+            "It intentionally does not expose tickers, order IDs, prices, brackets, edges, model weights, logs, or private strategy logic."
+        )
+
+    if has_any(["minecraft", "mc.jackgpt", "paper", "server"]):
+        return (
+            "The Minecraft server is Dockerized and reachable for players through mc.jackgpt.org. The homepage status section monitors whether it is online; the card intentionally does not send visitors to a website."
+        )
+
+    if has_any(["mesh", "admin", "remote", "device"]):
+        return (
+            "JackGPT Mesh demonstrates self-hosted remote-management infrastructure, but it is a private admin surface with public account creation disabled. Treat it as architecture, uptime, theming, and restricted infrastructure context rather than a public device-management demo."
+        )
+
+    if has_any(["docker", "cloudflare", "deploy", "infrastructure", "architecture", "how", "built"]):
+        return (
+            "Architecture pattern: most services run in Docker or Docker Compose, publish a small health endpoint, and are routed through Cloudflare Tunnel on clean JackGPT subdomains.\n\n"
+            "The homepage is the command center: it lists public endpoints, project case studies, screenshots, live status, and GitHub. The design story is not just individual apps; it is an operated ecosystem with monitoring, theming, restart policies, and public-safe boundaries."
+        )
+    return (
+        "Here is the useful way to evaluate JackGPT:\n"
+        "1. Market Desk: best full-stack AI/finance product demo.\n"
+        "2. JackGPT AI Workspace: branded local assistant, tool use, and ecosystem context.\n"
+        "3. Image Gen/Search: fast self-hosted utility demos.\n"
+        "4. Kalshi Climate Desk: aggregate-only operations and automation monitoring.\n"
+        "5. Project cards, status, and GitHub: case studies, uptime, and recruiter-safe code.\n"
+        "6. Casino: secondary interactive UI/state demo."
+    )
+
+
+def should_use_fast_companion_answer(question: str) -> bool:
+    text = question.lower()
+    fast_terms = [
+        "start",
+        "first",
+        "recommend",
+        "where",
+        "quick",
+        "recruiter",
+        "inspect",
+        "best project",
+        "full-stack",
+        "full stack",
+        "strongest",
+        "impressive",
+        "prove",
+        "skill",
+        "technical depth",
+        "public-safe",
+        "public safe",
+        "private",
+        "github",
+        "code",
+        "repo",
+        "repository",
+        "project",
+        "projects",
+        "ecosystem",
+        "services",
+        "portfolio",
+        "endpoint",
+        "market",
+        "stock",
+        "finance",
+        "ticker",
+        "balance",
+        "analysis",
+        "casino",
+        "craps",
+        "horse",
+        "racing",
+        "game",
+        "search",
+        "web search",
+        "engine",
+        "image",
+        "images",
+        "stable diffusion",
+        "picture",
+        "generate",
+        "kalshi",
+        "climate",
+        "temperature",
+        "trading",
+        "trade",
+        "position",
+        "orders",
+        "exit",
+        "minecraft",
+        "mc.jackgpt",
+        "server",
+        "app",
+        "chat",
+        "jackgpt 3.1",
+        "openwebui",
+        "account",
+        "sign",
+        "signup",
+        "mesh",
+        "admin",
+        "remote",
+        "device",
+        "docker",
+        "cloudflare",
+        "deploy",
+        "infrastructure",
+        "how",
+    ]
+    return any(term in text for term in fast_terms)
+
+
+async def ollama_ecosystem_chat(question: str, messages: list[Any]) -> tuple[str, dict[str, Any]]:
+    system = (
+        "You are JackGPT Guide, an AI companion embedded on jackgpt.org for recruiters and first-time visitors. "
+        "Act like a sharp portfolio docent, not a generic FAQ. Use only the supplied public portfolio context. "
+        "Be concrete about projects, navigation, architecture, what to inspect, and why it matters to a recruiter. "
+        "Do not invent credentials, secrets, private files, internal host paths, or exact profitable trading strategy logic. "
+        "Do not overstate access: app.jackgpt.org supports visitor signup; mesh.jackgpt.org is private admin infrastructure. "
+        "Do not volunteer JackGPT Search backend internals; if directly asked, explain it briefly without secrets. "
+        "For Kalshi Climate Desk, discuss aggregate operations and exit-health only; never expose or imply public trade rows, tickers, order IDs, prices, brackets, edges, model weights, or logs. "
+        "If asked where to begin, recommend Market Desk first, then JackGPT AI Workspace, Image Gen/Search, Kalshi Climate Desk, project case studies, live status, GitHub, and Casino only as a secondary interactive demo. "
+        "Keep the answer under 220 words unless the user explicitly asks for depth. "
+        "Use at most six bullets. Be friendly, specific, and recruiter-oriented. ASCII only; use normal hyphens."
+    )
+    user_payload = {
         "question": question,
-        "context": analysis_context(quote),
-        "researchBrief": brief,
+        "recentConversation": compact_companion_history(messages),
+        "publicPortfolioContextSummary": COMPANION_CONTEXT_SUMMARY,
+    }
+    payload = {
+        "model": DEFAULT_MODEL,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": json.dumps(user_payload, ensure_ascii=True)},
+        ],
+        "stream": False,
+        "think": AI_THINK_LEVEL,
+        "keep_alive": AI_KEEP_ALIVE,
+        "options": {"temperature": 0.2, "num_predict": 300, "num_ctx": 2048},
+    }
+    started = time.monotonic()
+    async with httpx.AsyncClient() as client:
+        response = await client.post(
+            f"{OLLAMA_BASE_URL}/api/chat",
+            json=payload,
+            timeout=min(AI_CHAT_TIMEOUT_SECONDS, 18),
+        )
+        response.raise_for_status()
+        data = response.json()
+        answer = clean_companion_answer((data.get("message") or {}).get("content", ""))
+    if not answer:
+        raise ValueError("Ollama returned an empty companion response.")
+    return answer, {
+        "status": "online",
+        "model": DEFAULT_MODEL,
+        "elapsedMs": int((time.monotonic() - started) * 1000),
+        "message": "Portfolio companion answer generated with curated JackGPT ecosystem context.",
+    }
+
+
+async def ollama_chat(question: str, quote: dict[str, Any], brief: dict[str, Any], search: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    system = (
+        "You are JackGPT Market Desk, a concise stock-analysis assistant. "
+        "Answer only about the loaded security and supplied JSON context. "
+        "Do not provide financial advice, price targets, or invented facts. "
+        "Use exactly four compact bullets with plain labels like Bull case:, Risk:, Balance sheet:, Signals:, or Watch next:. "
+        "Keep each bullet under 34 words while preserving the key metrics. "
+        "Directly answer every part of the user's question and cite specific metrics from the context. "
+        "ASCII only. No markdown headings, tables, bold, or decorative formatting. "
+        "If webSearch.used is true, cite snippets as [1], [2]; otherwise do not claim current news. "
+        "Loaded market data beats web snippets if they conflict. "
+        "Finish with: Demo only, not investment advice."
+    )
+    user_payload = {
+        "question": question,
+        "context": compact_chat_context(quote, brief),
         "webSearch": compact_search_context(search),
     }
     payload = {
         "model": DEFAULT_MODEL,
-        "prompt": json.dumps(prompt, ensure_ascii=True),
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": json.dumps(user_payload, ensure_ascii=True)},
+        ],
         "stream": False,
-        "options": {"temperature": 0.2, "num_predict": 1500},
+        "think": AI_THINK_LEVEL,
+        "keep_alive": AI_KEEP_ALIVE,
+        "options": {"temperature": 0.2, "num_predict": AI_CHAT_NUM_PREDICT, "num_ctx": 3072},
     }
+    started = time.monotonic()
     async with httpx.AsyncClient() as client:
         response = await client.post(
-            f"{OLLAMA_BASE_URL}/api/generate",
+            f"{OLLAMA_BASE_URL}/api/chat",
             json=payload,
-            timeout=AI_TIMEOUT_SECONDS,
+            timeout=AI_CHAT_TIMEOUT_SECONDS,
         )
         response.raise_for_status()
-        answer = response.json().get("response", "").strip()
+        data = response.json()
+        answer = clean_chat_answer((data.get("message") or {}).get("content", ""))
     if not answer:
         raise ValueError("Ollama returned an empty chat response.")
     return answer, {
         "status": "online",
         "model": DEFAULT_MODEL,
-        "message": "Chat answer generated by the configured local Ollama model.",
+        "elapsedMs": int((time.monotonic() - started) * 1000),
+        "message": "Chat answer generated by GPT-OSS with compact Market Desk context and low-reasoning latency controls.",
     }
 
 
@@ -2426,32 +3505,38 @@ async def minecraft_health_payload() -> tuple[int, dict[str, Any]]:
 async def check_market_api() -> dict[str, Any]:
     try:
         async with httpx.AsyncClient() as client:
-            quote = await fetch_stooq_quote(client, "SPY")
+            quote = await fetch_yahoo_chart(client, "SPY")
+        if quote.get("chartPoints"):
+            return {
+                "status": "online",
+                "source": "Yahoo Finance public chart endpoint",
+                "message": "Primary market chart feed responded.",
+            }
         return {
-            "status": quote.get("sourceStatus", "online"),
-            "source": quote.get("source", "Stooq delayed quote CSV"),
-            "message": "Market quote feed responded.",
+            "status": "degraded",
+            "source": "Yahoo Finance public chart endpoint",
+            "message": "Primary market chart feed responded without usable chart points.",
         }
     except Exception as error:
         try:
             async with httpx.AsyncClient() as client:
-                quote = await fetch_yahoo_chart(client, "SPY")
-            if quote.get("chartPoints"):
+                quote = await fetch_stooq_quote(client, "SPY")
+            if quote.get("price") is not None:
                 return {
-                    "status": "online",
-                    "source": "Yahoo Finance public chart endpoint",
-                    "message": f"Stooq health probe failed ({type(error).__name__}); Yahoo chart fallback responded.",
+                    "status": quote.get("sourceStatus", "online"),
+                    "source": quote.get("source", "Stooq delayed quote CSV"),
+                    "message": "Fallback delayed quote feed responded.",
                 }
         except Exception as fallback_error:
             return {
                 "status": "degraded",
-                "source": "Stooq delayed quote CSV / Yahoo Finance public chart endpoint",
-                "message": f"Market quote feed check failed ({type(error).__name__}); fallback failed ({type(fallback_error).__name__}).",
+                "source": "Yahoo Finance public chart endpoint / Stooq delayed quote CSV",
+                "message": f"Market feed check failed ({type(error).__name__}); fallback failed ({type(fallback_error).__name__}).",
             }
         return {
             "status": "degraded",
-            "source": "Stooq delayed quote CSV / Yahoo Finance public chart endpoint",
-            "message": f"Market quote feed check failed ({type(error).__name__}).",
+            "source": "Yahoo Finance public chart endpoint / Stooq delayed quote CSV",
+            "message": f"Market feed check failed ({type(error).__name__}).",
         }
 
 
@@ -2476,21 +3561,21 @@ async def check_ollama() -> dict[str, Any]:
         }
 
 
-async def check_metasearch() -> dict[str, Any]:
+async def check_searxng() -> dict[str, Any]:
     try:
         async with httpx.AsyncClient() as client:
-            response = await client.get(f"{SEARCH_BASE_URL}/", timeout=3)
+            response = await client.get(f"{SEARXNG_BASE_URL}/", timeout=3)
             response.raise_for_status()
         return {
             "status": "online",
-            "source": "private metasearch",
-            "message": "private metasearch is reachable for optional chat web context.",
+            "source": "JackGPT Search",
+            "message": "JackGPT Search is reachable for optional chat web context.",
         }
     except Exception as error:
         return {
             "status": "degraded",
-            "source": "private metasearch",
-            "message": f"private metasearch check failed ({type(error).__name__}); chat will answer from loaded market data only.",
+            "source": "JackGPT Search",
+            "message": f"JackGPT Search check failed ({type(error).__name__}); chat will answer from loaded market data only.",
         }
 
 
@@ -2501,7 +3586,7 @@ async def health_head() -> Response:
 
 @app.get("/health")
 async def health() -> dict[str, Any]:
-    market, ai, search = await asyncio.gather(check_market_api(), check_ollama(), check_metasearch())
+    market, ai, search = await asyncio.gather(check_market_api(), check_ollama(), check_searxng())
     return {
         "status": "ok",
         "timestamp": utc_now(),
@@ -2534,8 +3619,8 @@ async def api_minecraft_health() -> JSONResponse:
     )
 
 
-@app.get("/internal/metasearch/search")
-async def internal_metasearch_search(
+@app.get("/internal/searxng/search")
+async def internal_searxng_search(
     request: Request,
     q: str = Query(..., min_length=1, max_length=180),
     language: str = Query("en"),
@@ -2570,7 +3655,7 @@ async def analyze(ticker: str = Query(..., min_length=1, max_length=12)) -> dict
             detail=f"No public delayed quote is available for {normalized}. Try a listed US ticker such as AAPL, MSFT, NVDA, CVS, MCK, WM, SPY, or BRK.B.",
         ) from error
 
-    (brief, ai), search = await asyncio.gather(research_brief(quote), check_metasearch())
+    (brief, ai), search = await asyncio.gather(research_brief_for_request(quote), check_searxng())
     return {
         "app": APP_NAME,
         "generatedAt": utc_now(),
@@ -2613,7 +3698,7 @@ async def news(ticker: str = Query(..., min_length=1, max_length=12)) -> dict[st
             "backend": {"status": "online", "message": "News endpoint completed."},
             "webSearch": {
                 "status": news_context.get("status"),
-                "source": "private metasearch",
+                "source": "JackGPT Search",
                 "message": news_context.get("message"),
             },
         },
@@ -2636,16 +3721,24 @@ async def chat(request: Request) -> dict[str, Any]:
 
     quote = await market_snapshot(normalized)
     brief, brief_ai = await research_brief(quote)
-    search_context = await metasearch_search(question, quote)
-    try:
-        answer, ai = await ollama_chat(question, quote, brief, search_context)
-    except Exception as error:
-        answer = fallback_chat_answer(question, quote, brief, search_context)
+    search_context = await searxng_search(question, quote)
+    if is_business_description_question(question):
+        answer = business_profile_answer(quote, search_context)
         ai = {
-            "status": "degraded",
-            "model": DEFAULT_MODEL,
-            "message": f"Ollama chat failed; returned data-grounded fallback ({type(error).__name__}).",
+            "status": "online",
+            "model": "market-desk-company-profile",
+            "message": "Answered through the grounded company-profile fast path before bull/bear analysis.",
         }
+    else:
+        try:
+            answer, ai = await ollama_chat(question, quote, brief, search_context)
+        except Exception as error:
+            answer = fallback_chat_answer(question, quote, brief, search_context)
+            ai = {
+                "status": "degraded",
+                "model": DEFAULT_MODEL,
+                "message": f"Ollama chat failed; returned data-grounded fallback ({type(error).__name__}).",
+            }
 
     return {
         "app": APP_NAME,
@@ -2663,10 +3756,60 @@ async def chat(request: Request) -> dict[str, Any]:
             },
             "webSearch": {
                 "status": search_context.get("status"),
-                "source": "private metasearch",
+                "source": "JackGPT Search",
                 "message": search_context.get("message"),
             },
             "ollama": ai if ai.get("status") != "online" else brief_ai if brief_ai.get("status") == "degraded" else ai,
+        },
+    }
+
+
+@app.post("/api/ecosystem-chat")
+async def ecosystem_chat(request: Request) -> dict[str, Any]:
+    try:
+        body = await request.json()
+    except Exception as error:
+        raise HTTPException(status_code=400, detail="Companion request must be JSON.") from error
+
+    question = clean_companion_answer(str(body.get("question") or "")).strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="Ask a question about the JackGPT ecosystem.")
+    if len(question) > COMPANION_MAX_CHARS:
+        raise HTTPException(status_code=400, detail=f"Questions are limited to {COMPANION_MAX_CHARS} characters.")
+
+    messages = body.get("messages") if isinstance(body.get("messages"), list) else []
+    if should_use_fast_companion_answer(question):
+        answer = fallback_companion_answer(question)
+        ai = {
+            "status": "online",
+            "model": DEFAULT_MODEL,
+            "message": "Answered instantly from curated public JackGPT ecosystem context; Ollama remains available for broader follow-ups.",
+        }
+    else:
+        try:
+            answer, ai = await ollama_ecosystem_chat(question, messages)
+        except Exception as error:
+            answer = fallback_companion_answer(question)
+            ai = {
+                "status": "degraded",
+                "model": DEFAULT_MODEL,
+                "message": f"Ollama companion failed; returned public-context fallback ({type(error).__name__}).",
+            }
+
+    return {
+        "app": "JackGPT Homepage Companion",
+        "generatedAt": utc_now(),
+        "question": question,
+        "answer": answer,
+        "suggestions": [
+            "Give me a 5-minute recruiter tour.",
+            "Which demo best proves full-stack engineering?",
+            "What should I inspect in Market Desk?",
+            "Which parts are public-safe vs private?",
+        ],
+        "dependencies": {
+            "backend": {"status": "online", "message": "Companion endpoint completed."},
+            "ollama": ai,
         },
     }
 

@@ -202,7 +202,7 @@ function App() {
           backend: { status: "degraded", message: "Health endpoint was unreachable." },
           marketApi: { status: "checking", message: "Waiting for API status." },
           ollama: { status: "checking", message: "Waiting for AI status." },
-          webSearch: { status: "checking", message: "Waiting for private metasearch status." },
+          webSearch: { status: "checking", message: "Waiting for SearXNG status." },
         },
       });
     }
@@ -276,7 +276,7 @@ function App() {
     setChatMessages([
       {
         role: "assistant",
-        content: `Ask me about ${quote.companyName || quote.ticker}. I have the current snapshot, valuation fields, chart-derived risk metrics, SEC filing data, this page's research brief, and optional private metasearch web search for current context when your question needs it.`,
+        content: `Ask me about ${quote.companyName || quote.ticker}. I have the current snapshot, valuation fields, chart-derived risk metrics, SEC filing data, this page's research brief, and optional web search for current context when your question needs it.`,
       },
     ]);
   }, [quote?.ticker]);
@@ -427,7 +427,7 @@ function App() {
           <PanelTitle eyebrow="System" title="Live service status" icon={Activity} />
           <DependencyRow name="Market API" dependency={dependencies?.marketApi} />
           <DependencyRow name="Ollama / AI" dependency={dependencies?.ollama} />
-          <DependencyRow name="private metasearch search" dependency={dependencies?.webSearch} />
+          <DependencyRow name="JackGPT Search" dependency={dependencies?.webSearch} />
           <DependencyRow name="Backend" dependency={dependencies?.backend} />
           <p className="source-note">{quote?.sourceNote || "Loading dependency status and public quote feed availability."}</p>
         </aside>
@@ -462,9 +462,19 @@ function App() {
           <AnalystLens view={quote?.analystView} loading={loading && !quote} />
         </section>
 
+        <section className="signals-panel">
+          <PanelTitle eyebrow="Buy / Sell Signals" title="Popular signal stack" icon={Gauge} />
+          <BuySellSignals signals={quote?.buySellSignals} loading={loading && !quote} />
+        </section>
+
         <section className="financials-panel">
           <PanelTitle eyebrow="SEC Statements" title="Balance sheet, income, and cash flow" icon={FileText} />
           <FinancialStatements financials={quote?.financials} currency={quote?.currency || "USD"} loading={loading && !quote} />
+        </section>
+
+        <section className="source-intel-panel">
+          <PanelTitle eyebrow="Source Intelligence" title="Filings, peers, and watchlist" icon={FileText} />
+          <SourceIntelligence quote={quote} brief={brief} news={news} loading={loading && !quote} onSelectTicker={loadTicker} />
         </section>
 
         <section className="brief-panel">
@@ -703,7 +713,7 @@ function NewsPanel({ news, loading, error, quote }) {
     return (
       <div className="empty-state">
         <Newspaper size={18} />
-        <span>{quote ? `No private metasearch news results loaded for ${quote.ticker}.` : "Run a ticker search to load market news."}</span>
+        <span>{quote ? `No public news results loaded for ${quote.ticker}.` : "Run a ticker search to load market news."}</span>
       </div>
     );
   }
@@ -725,7 +735,7 @@ function NewsPanel({ news, loading, error, quote }) {
           </a>
         ))}
       </div>
-      <p className="source-note compact">{news.message || "News loaded through private metasearch public search."}</p>
+      <p className="source-note compact">{news.message || "News loaded through public web search."}</p>
     </div>
   );
 }
@@ -800,9 +810,64 @@ function AnalystLens({ view, loading }) {
   );
 }
 
+function BuySellSignals({ signals, loading }) {
+  if (loading) return <BriefSkeleton />;
+  if (!signals) {
+    return <div className="empty-state"><Gauge size={18} /><span>Run a ticker search to load buy and sell signals.</span></div>;
+  }
+  const items = signals.signals || [];
+  return (
+    <div className="signal-stack-body">
+      <div className={`signal-summary ${String(signals.bias || "mixed").toLowerCase().replace(/[^a-z]+/g, "-")}`}>
+        <div>
+          <span>Signal bias</span>
+          <strong>{signals.bias || "Mixed"}</strong>
+          <p>{signals.summary}</p>
+        </div>
+        <div className="signal-score">
+          <span>{formatDelta(signals.scoreDelta)}</span>
+          <small>rating pts</small>
+        </div>
+      </div>
+      <div className="signal-counts" aria-label="Buy and sell signal counts">
+        <span><b>{signals.buyCount || 0}</b> Buy</span>
+        <span><b>{signals.sellCount || 0}</b> Sell</span>
+        <span><b>{signals.neutralCount || 0}</b> Mixed</span>
+      </div>
+      {items.length ? (
+        <div className="market-signal-grid">
+          {items.map((item) => (
+            <article key={`${item.label}-${item.evidence}`} className={`market-signal ${item.type || "neutral"}`}>
+              <div className="market-signal-topline">
+                <span>{item.label}</span>
+                <strong>{formatDelta(item.scoreDelta)}</strong>
+              </div>
+              <div className="signal-tags">
+                <small>{item.type || "mixed"}</small>
+                <small>{item.strength || "standard"}</small>
+              </div>
+              {item.evidence && <b>{item.evidence}</b>}
+              <p>{item.detail}</p>
+            </article>
+          ))}
+        </div>
+      ) : (
+        <div className="empty-state"><Gauge size={18} /><span>No popular buy/sell signal crossed a threshold with the available data.</span></div>
+      )}
+      <p className="source-note compact">{signals.method}</p>
+    </div>
+  );
+}
+
 function FinancialStatements({ financials, currency, loading }) {
   if (loading) return <BriefSkeleton />;
-  if (!financials) {
+  const hasRows = Boolean(
+    financials &&
+      [financials.balanceSheet, financials.incomeStatement, financials.cashFlow].some((section) =>
+        section?.some((item) => typeof item.value === "number")
+      )
+  );
+  if (!hasRows) {
     return <div className="empty-state"><FileText size={18} /><span>SEC statement data is unavailable for this ticker.</span></div>;
   }
   return (
@@ -814,18 +879,98 @@ function FinancialStatements({ financials, currency, loading }) {
   );
 }
 
+function statementMeta(item) {
+  const parts = [];
+  if (item.form) parts.push(item.form);
+  if (item.fiscalYear) parts.push(`FY ${item.fiscalYear}`);
+  if (item.periodEnd) parts.push(`ended ${formatDate(item.periodEnd)}`);
+  if (item.sourceTag?.startsWith("derived:")) parts.push("derived from SEC fields");
+  return parts.join(" / ") || "Period unavailable";
+}
+
 function StatementColumn({ title, items = [], currency }) {
+  const rows = items.filter((item) => typeof item.value === "number");
   return (
     <article className="statement-column">
       <h3>{title}</h3>
-      {items.map((item) => (
-        <div className="statement-row" key={item.label}>
-          <span>{item.label}</span>
-          <strong>{formatCurrencyCompact(item.value, currency)}</strong>
-          <small>{item.periodEnd ? `Period ended ${formatDate(item.periodEnd)}` : "Period unavailable"}</small>
-        </div>
-      ))}
+      {rows.length > 0 ? (
+        rows.map((item) => (
+          <div className={`statement-row ${item.sourceTag?.startsWith("derived:") ? "derived" : ""}`} key={`${item.label}-${item.periodEnd || "na"}`}>
+            <span>{item.label}</span>
+            <strong>{formatCurrencyCompact(item.value, currency)}</strong>
+            <small>{statementMeta(item)}</small>
+          </div>
+        ))
+      ) : (
+        <div className="statement-empty">No clean SEC rows loaded for this statement.</div>
+      )}
     </article>
+  );
+}
+
+function SourceIntelligence({ quote, brief, news, loading, onSelectTicker }) {
+  if (loading) return <BriefSkeleton />;
+  if (!quote) {
+    return <div className="empty-state"><FileText size={18} /><span>Search a ticker to load filings, comparable context, and watch items.</span></div>;
+  }
+  const filings = quote.secFilings || [];
+  const peers = quote.peerContext?.peers || [];
+  const watchItems = [
+    ...(brief?.watchNext || []),
+    ...(news?.results?.slice(0, 2).map((item) => `News watch: ${item.title}`) || []),
+  ].slice(0, 5);
+
+  return (
+    <div className="source-intel-grid">
+      <article className="source-intel-column">
+        <div className="source-intel-head">
+          <h3>SEC citation trail</h3>
+          {quote.secCompanyUrl && <a href={quote.secCompanyUrl} target="_blank" rel="noreferrer">Company page <ExternalLink size={13} /></a>}
+        </div>
+        {filings.length ? (
+          filings.slice(0, 5).map((filing) => (
+            <a className="filing-row" href={filing.url || quote.secCompanyUrl} target="_blank" rel="noreferrer" key={`${filing.form}-${filing.filingDate}-${filing.url}`}>
+              <span>{filing.form}</span>
+              <strong>{filing.description || filing.form}</strong>
+              <small>Filed {formatDate(filing.filingDate)}{filing.reportDate ? ` / report ${formatDate(filing.reportDate)}` : ""}</small>
+            </a>
+          ))
+        ) : (
+          <p className="source-intel-empty">No recent SEC filing rows loaded for this ticker.</p>
+        )}
+      </article>
+
+      <article className="source-intel-column">
+        <h3>Comparable watchlist</h3>
+        {peers.length ? (
+          peers.map((peer) => (
+            <button className="peer-row" type="button" key={peer.ticker} onClick={() => onSelectTicker?.(peer.ticker)}>
+              <span>{peer.ticker}</span>
+              <strong>{peer.name}</strong>
+              <small>{peer.industry}</small>
+            </button>
+          ))
+        ) : (
+          <p className="source-intel-empty">No clean no-key comparable set is available yet.</p>
+        )}
+        <p className="source-note compact">{quote.peerContext?.method}</p>
+      </article>
+
+      <article className="source-intel-column">
+        <h3>Earnings and watchlist</h3>
+        {watchItems.length ? (
+          <ul className="watch-items">
+            {watchItems.map((item) => <li key={item}>{item}</li>)}
+          </ul>
+        ) : (
+          <p className="source-intel-empty">Watchlist will populate after filings, statement data, or news are available.</p>
+        )}
+        <div className="earnings-note">
+          <strong>Earnings date</strong>
+          <span>No-key public feeds do not provide reliable future earnings dates here; Market Desk flags this honestly instead of faking consensus.</span>
+        </div>
+      </article>
+    </div>
   );
 }
 
@@ -922,7 +1067,7 @@ function StockChat({ quote, messages, value, onChange, onSubmit, loading, error 
         <Layers size={17} />
         <span>
           {quote
-            ? `Context loaded for ${quote.companyName || quote.ticker}: snapshot, filings, chart metrics, rating lens, research brief, and on-demand private metasearch search.`
+            ? `Context loaded for ${quote.companyName || quote.ticker}: snapshot, filings, chart metrics, rating lens, research brief, and on-demand web search.`
             : "Load a ticker to activate contextual chat."}
         </span>
       </div>
