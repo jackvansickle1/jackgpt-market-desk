@@ -62,6 +62,9 @@ MINECRAFT_HOST = os.getenv("MINECRAFT_HOST", "minecraft-paper")
 MINECRAFT_PORT = int(os.getenv("MINECRAFT_PORT", "25565"))
 MINECRAFT_PUBLIC_ADDRESS = os.getenv("MINECRAFT_PUBLIC_ADDRESS", "mc.jackgpt.org")
 MINECRAFT_TIMEOUT_SECONDS = float(os.getenv("MINECRAFT_TIMEOUT_SECONDS", "5"))
+HOST_AGENT_URL = os.getenv("OPS_HOST_AGENT_URL", os.getenv("HOST_AGENT_URL", "")).rstrip("/")
+HOST_AGENT_TOKEN = os.getenv("OPS_HOST_AGENT_TOKEN", os.getenv("HOST_AGENT_TOKEN", "")).strip()
+HOST_AGENT_TIMEOUT_SECONDS = float(os.getenv("HOST_AGENT_TIMEOUT_SECONDS", "5"))
 
 TICKER_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{0,11}$")
 HTTP_HEADERS = {
@@ -2942,22 +2945,32 @@ PORTFOLIO_CONTEXT: dict[str, Any] = {
         "positioning": "A public portfolio and command center for AI apps, FinTech demos, automation, self-hosted infrastructure, and recruiter-safe code.",
         "homepageFeatures": [
             "Live services and public endpoints with access notes.",
+            "Guided Demo Mode for recruiters arriving without Jack narrating the ecosystem.",
+            "A public architecture map that explains visitor surfaces, Docker apps, AI/data dependencies, and operations monitoring.",
+            "Engineering blog posts about productizing the portfolio, self-hosted AI, Market Desk, public-safe automation, and the Cloudflare watchdog.",
             "Project cards that open into detailed case studies with screenshots, architecture notes, tags, and links.",
             "Real-time service status checks for the public endpoints.",
+            "A public Cloudflare-hosted external watchdog at status.jackgpt.org.",
             "A GitHub link to recruiter-safe public repositories.",
             "This AI companion, which helps new visitors decide where to start and how to evaluate the work.",
+            "Private Ops Control Room monitoring and auto-repair behind Cloudflare Access.",
         ],
         "bestStartingPath": [
+            "Use Guided Demo Mode on jackgpt.org for the clean self-serve recruiter tour.",
             "Start with Market Desk for the most complete AI/finance product demo.",
             "Use JackGPT AI Workspace to see the branded local assistant, web search, image generation, and ecosystem context.",
             "Use JackGPT Image Gen and JackGPT Search as fast utility demos.",
             "Review Kalshi Climate Desk for public-safe automation operations and bankroll/performance monitoring.",
+            "Review Pearl Desk for PRL mining telemetry, hashrate timelines, wallet balance, revenue estimates, and GPU-idle coordination.",
+            "Use the public architecture map, blog posts, and status.jackgpt.org to understand the system design and reliability layer.",
             "Open project cards for case studies, screenshots, and public-safe code links.",
             "Use real-time status and GitHub to confirm operations discipline and inspect recruiter-safe code. Casino is a secondary interactive demo.",
         ],
         "accessNotes": [
             "app.jackgpt.org is an account-based JackGPT AI workspace. Visitors can sign up from the sign-in page.",
             "mesh.jackgpt.org is private admin/remote-management infrastructure. It is shown for architecture and uptime context, not public device access.",
+            "ops.jackgpt.org is private and gated by Cloudflare Access. Do not present it as a public demo or link visitors there.",
+            "status.jackgpt.org is public and safe to share. It is a Cloudflare Worker external watchdog with sanitized checks and synthetic demo journeys.",
             "Public code lives at https://github.com/jackvansickle1. Secrets, credentials, tunnel tokens, local paths, order IDs, and valuable private trading strategy logic are intentionally excluded.",
         ],
     },
@@ -3012,6 +3025,27 @@ PORTFOLIO_CONTEXT: dict[str, Any] = {
             "whatToLookFor": "Scanner health, heartbeat, bankroll trend, sanitized open-position summary, city exposure, settled performance, operational timeline, and a supporting deterministic-exit subsystem panel. It intentionally hides tickers, order IDs, prices, brackets, edges, model weights, logs, and private strategy logic.",
         },
         {
+            "name": "JackGPT Pearl Desk",
+            "url": "https://pearl.jackgpt.org",
+            "summary": "PRL mining telemetry dashboard with wallet balances, worker health, active and rolling hashrate, USD conversion, hourly revenue estimates, and GPU-idle guard status.",
+            "stack": ["FastAPI", "Docker", "public pool APIs", "Pearl explorer", "CoinGecko", "GPU idle guard"],
+            "whatToLookFor": "Two wallet groups, worker status, active hashrate versus rolling hashrate, hoverable timelines, pending/on-chain balances, one-hour revenue history/projection, source-health badges, and mining pauses when JackGPT needs GPU capacity.",
+        },
+        {
+            "name": "Moomoo Trading Bot Status",
+            "url": "https://moomoo.jackgpt.org",
+            "summary": "Public-safe status monitor for a private paper-first Moomoo trading bot with runner health, gateway state, sanitized paper positions, and P/L summary.",
+            "stack": ["Python", "Moomoo OpenD", "Windows scheduled task", "host-agent bridge", "risk controls"],
+            "whatToLookFor": "Paper runner status, OpenD gateway reachability, scheduler state, heartbeat freshness, sanitized paper positions, and P/L summaries. It intentionally hides account IDs, raw order rows, signals, strategy internals, logs, and local paths.",
+        },
+        {
+            "name": "Salad Compute Node",
+            "url": "https://salad.jackgpt.org",
+            "summary": "Public-safe status monitor for the host-side Salad compute service and workload process.",
+            "stack": ["Windows service monitoring", "host-agent bridge", "GPU/compute workloads", "ops status"],
+            "whatToLookFor": "Salad Bowl service status, workload process availability, controller availability, and heartbeat freshness. It is infrastructure visibility, not a flagship public application.",
+        },
+        {
             "name": "Minecraft Server",
             "url": "mc.jackgpt.org",
             "summary": "Dockerized public Minecraft server with Cloudflare tunnel routing and homepage status monitoring.",
@@ -3035,16 +3069,23 @@ PORTFOLIO_CONTEXT: dict[str, Any] = {
     ],
     "implementationNotes": [
         "Most public services are Dockerized and routed through Cloudflare Tunnel on clean JackGPT subdomains.",
+        "status.jackgpt.org is a Cloudflare Worker external watchdog that runs outside the home PC, stores status in Workers KV, checks public reachability and synthetic user journeys, and sends sanitized ntfy alerts after repeated failures or recovery.",
+        "Guided Demo Mode on jackgpt.org is the preferred self-serve recruiter tour. It orders Market Desk, AI Workspace, Image Gen/Search, Kalshi/Pearl/Ops, GitHub/contact, and secondary demos.",
+        "The public Architecture Map explains visitor-facing services, application services, AI/data dependencies, and operations monitoring without revealing private controls or strategy logic.",
+        "The Blog page contains public-safe engineering notes about productizing the portfolio, self-hosted AI, Market Desk data/AI design, public-safe automation dashboards, and the Cloudflare watchdog.",
         "The visual direction is a dark JackGPT command-center theme shared across the homepage, Search, Market Desk, Casino, Mesh, Image Gen, and AI Workspace branding work.",
         "JackGPT Search is powered by a self-hosted metasearch stack. Do not volunteer the underlying engine name unless a user specifically asks about implementation internals.",
         "If directly asked what powers JackGPT Search, answer honestly that it uses SearXNG, without exposing private paths, secrets, tokens, or container internals.",
         "Market Desk and any generated financial analysis are demo/research tools, not investment advice.",
         "Kalshi Climate Desk is a public-safe operations surface after the deterministic exit rollout. Public answers should focus on the bot as a whole - bankroll curve, scanner health, sanitized exposure, outcomes, timeline, and exit-system health as a supporting subsystem - without exposing live tickers, prices, brackets, edges, model weights, or logs.",
+        "Moomoo Trading Bot Status and Salad Compute Node are status/ops monitors. Moomoo may show sanitized paper positions and P/L summaries, but do not expose account data, raw order rows, signals, logs, local paths, or strategy internals. Salad may show balance/projection summaries, but not tokens, wallet identifiers, workload IDs, logs, or local paths.",
+        "Pearl Desk is public mining telemetry plus GPU-idle coordination. Discuss wallet groups, hashrate, balances, revenue estimates, and mining pause/resume behavior, but do not expose host-agent tokens or local host internals.",
+        "Ops Control Room is private behind Cloudflare Access. Mention it only as private monitoring/alerting/auto-repair infrastructure, not as a public service to visit.",
     ],
     "answeringRules": [
         "Be a helpful recruiter/new-user guide for jackgpt.org.",
         "Answer from the supplied public context only; do not invent credentials, hidden implementation details, local filesystem paths, or exact trading strategy logic.",
-        "When asked where to start, recommend Market Desk first, then JackGPT AI Workspace, Image Gen/Search, Kalshi Climate Desk, project case studies, status, GitHub, and Casino only as a secondary interactive demo.",
+        "When asked where to start, recommend Guided Demo Mode or Market Desk first, then JackGPT AI Workspace, Image Gen/Search, Kalshi Climate Desk, Pearl Desk, the Ops case study, architecture map, blog posts, public status, GitHub, and Casino only as a secondary interactive demo.",
         "When asked how something was built, describe the stack, deployment pattern, Docker/Cloudflare role, and visible product behavior.",
         "Do not reveal secrets, API keys, tunnel tokens, private hostnames, order IDs, screenshots that expose valuable code, or proprietary trading formulas.",
         "Keep answers concise, specific, and navigational. Use bullets when helpful.",
@@ -3052,20 +3093,28 @@ PORTFOLIO_CONTEXT: dict[str, Any] = {
 }
 
 COMPANION_CONTEXT_SUMMARY = """
-JackGPT public ecosystem context, refreshed 2026-05-19:
-- jackgpt.org is the React/Vite portfolio command center with live services, public endpoints, project cards, drill-down descriptions, screenshots, real-time status, GitHub, and this AI companion.
-- Best recruiter path: Market Desk first, JackGPT AI Workspace second, then JackGPT Image Gen/Search, Kalshi Climate Desk, project drilldowns/screenshots, live status, GitHub, and Casino only as a secondary interactive demo.
+JackGPT public ecosystem context, refreshed 2026-06-30:
+- jackgpt.org is the React/Vite portfolio command center with live services, public endpoints, Guided Demo Mode, project cards, drill-down descriptions, screenshots, public architecture map, engineering blog posts, real-time status, GitHub, contact info, and this AI companion.
+- Best recruiter path: Guided Demo Mode or Market Desk first, JackGPT AI Workspace second, then JackGPT Image Gen/Search, Kalshi Climate Desk, Pearl Desk, Ops case study, architecture map, blog posts, public status, GitHub, and Casino only as a secondary interactive demo. Moomoo, Salad, Mesh, Minecraft, and Ops demonstrate infrastructure/utility depth.
+- Guided Demo Mode gives cold visitors a scripted recruiter tour: Market Desk, AI Workspace, Image Gen/Search, Kalshi/Pearl/Ops, GitHub/contact, and supporting demos.
+- The public Architecture Map explains visitor-facing services, Docker/application services, AI/data dependencies, and operations monitoring without leaking secrets, local paths, credentials, or private trading strategy.
+- The Blog page has public-safe engineering notes about operating JackGPT like a product, the self-hosted AI workspace, Market Desk's messy public data/AI design, public-safe automation dashboards, and the Cloudflare external watchdog.
+- status.jackgpt.org is a public Cloudflare Worker external watchdog that checks public reachability and synthetic demo journeys from outside the home PC. Private manual status/run/alert routes remain token-protected.
 - app.jackgpt.org is the branded JackGPT AI workspace. Visitors can sign up. The default assistant is JackGPT 3.1 on the local Ollama model id gpt-oss:latest, with chat, web search, image generation, and ecosystem context.
 - search.jackgpt.org is JackGPT Search, the branded public web-search endpoint. Normally call it JackGPT Search or web search. Keep backend details quiet unless the user specifically asks for them.
 - market.jackgpt.org is JackGPT Market Desk: ticker search, market snapshots, advanced charts, company profile fields, valuation/dividend fields when available, balance sheet reporting, buy/sell signals, rating, news, grounded bull/bear cases, stock-aware chat, and health badges. Demo only, not financial advice.
-- casino.jackgpt.org is JackGPT Casino: standard craps, crapless craps, bubble craps, blackjack, animated horse racing, shared bankroll, chips, sound, betting controls, responsive table UI, and a game-selection lobby. It is polished but not the flagship recruiter path.
 - images.jackgpt.org is JackGPT Image Gen: Dockerized GPU image generation, JackGPT theme, safe-for-work model, and image generation integration from the AI workspace.
+- kalshi.jackgpt.org is Kalshi Climate Desk: public-safe operations dashboard for the weather bot. It should be framed as a full ops desk: scanner state, heartbeat, bankroll curve, sanitized active exposure, city exposure, settled performance, operational timeline, and deterministic-exit subsystem health. Never expose public trade rows, tickers, order IDs, brackets, prices, edges, model weights, logs, secrets, or valuable trading code.
+- pearl.jackgpt.org is JackGPT Pearl Desk: PRL mining telemetry for two wallet groups, worker status, active and rolling hashrate, hoverable timelines, pending/on-chain balances, USD conversion, hourly revenue history/projection, source health, and GPU idle-guard state. Mining pauses when JackGPT needs the GPU and resumes after the idle cooldown.
+- moomoo.jackgpt.org is Moomoo Trading Bot Status: public-safe paper-trading operations monitor. Discuss runner, OpenD gateway, scheduler, sanitized paper positions, portfolio/P&L summary, and heartbeat health only; never expose account IDs, raw order rows, signals, strategy logic, logs, or local paths.
+- salad.jackgpt.org is Salad Compute Node: public-safe host compute monitor for service health, workload state, current balance, and earning projections. Never expose tokens, wallet identifiers, raw workload IDs, local paths, or logs.
 - mesh.jackgpt.org is JackGPT Mesh: private remote-management/admin infrastructure. Public account creation is disabled; Jack manually creates accounts. Discuss it as architecture, uptime, theming, and responsive UI work.
-- kalshi.jackgpt.org is Kalshi Climate Desk: public-safe operations dashboard for the weather bot. The public site is aggregate-only but should feel like a full ops desk: scanner state, heartbeat, bankroll curve, sanitized active exposure, city exposure, settled performance, operational timeline, and deterministic-exit subsystem health. Never expose public trade rows, tickers, order IDs, brackets, prices, edges, model weights, logs, secrets, or valuable trading code.
+- ops.jackgpt.org is a private Ops Control Room behind Cloudflare Access. It monitors health, browser-render checks, Docker state, ntfy alerts, and predictable repair actions. Do not present it as a public demo.
+- casino.jackgpt.org is JackGPT Casino: standard craps, crapless craps, bubble craps, blackjack, animated horse racing, shared bankroll, chips, sound, betting controls, responsive table UI, and a game-selection lobby. It is polished but not the flagship recruiter path.
 - mc.jackgpt.org is a Dockerized Paper Minecraft server exposed through Cloudflare/TCP routing and represented in live status. It is not a normal website link.
 - GitHub: https://github.com/jackvansickle1 contains recruiter-safe repos, demos, and templates. Valuable private trading logic, secrets, credentials, and sensitive infrastructure remain private.
-- Infrastructure: Docker Compose, Cloudflare Tunnel, Ollama, JackGPT Search, health endpoints, and a shared dark JackGPT command-center design across services.
-Answering rules: be concise, concrete, recruiter-oriented, public-safe, and current-context-aware. Do not invent credentials, private paths, tokens, secret strategy details, or live status. Use health checks/search when live facts matter.
+- Infrastructure: Docker Compose, Cloudflare Tunnel, Ollama, JackGPT Search, health endpoints, private Ops auto-repair, ntfy alerts, GPU idle coordination, and a shared dark JackGPT command-center design across services.
+Answering rules: be concise, concrete, recruiter-oriented, public-safe, and current-context-aware. Do not invent credentials, private paths, tokens, secret strategy details, upload passwords, or live status. Use health checks/search when live facts matter.
 """.strip()
 
 
@@ -3111,26 +3160,27 @@ def fallback_companion_answer(question: str) -> str:
     def has_any(words: list[str]) -> bool:
         return any(word in text for word in words)
 
-    if has_any(["5 minute", "five minute", "quick", "start", "first", "recommend", "where", "recruiter", "inspect"]):
+    if has_any(["5 minute", "five minute", "quick", "start", "first", "recommend", "where", "recruiter"]):
         return (
             "Best recruiter path:\n"
-            "1. Open Market Desk first. It is the strongest full product demo: React UI, FastAPI backend, public market data, financial statements, signals, news, AI analysis, stock-aware chat, and health checks.\n"
-            "2. Open JackGPT AI Workspace next. It shows the branded local assistant, signup flow, web search, image generation, and ecosystem context.\n"
-            "3. Use Image Gen/Search as fast utility demos, then Kalshi Climate Desk for public-safe automation operations.\n"
-            "4. Open project cards, check live status, and review GitHub. Casino is polished, but it is the lighter secondary interactive demo."
+            "1. Use Guided Demo Mode for a clean self-serve recruiter tour.\n"
+            "2. Open Market Desk first. It is the strongest full product demo: React UI, FastAPI backend, public market data, financial statements, signals, news, AI analysis, stock-aware chat, and health checks.\n"
+            "3. Open JackGPT AI Workspace next. It shows the branded local assistant, signup flow, web search, image generation, and ecosystem context.\n"
+            "4. Use Image Gen/Search, Kalshi Climate Desk, Pearl Desk, and the Ops case study for GPU services, automation, telemetry, and reliability.\n"
+            "5. Check status.jackgpt.org, project cards, the architecture map, blog posts, live status, GitHub, and contact info. Casino is polished, but secondary."
         )
 
     if has_any(["best project", "full-stack", "full stack", "strongest", "impressive", "prove", "skill", "technical depth"]):
         return (
             "The strongest full-stack proof is Market Desk. It combines a polished React/Vite product surface, FastAPI aggregation, external data fallbacks, health endpoints, AI-assisted analysis, and Docker/Cloudflare deployment.\n\n"
-            "For applied AI and infrastructure, use JackGPT AI Workspace, Image Gen, Search, Mesh, Minecraft, and the consistent Docker/Cloudflare pattern. For automation discipline, use Kalshi Climate Desk at a public-safe aggregate level. Casino is a secondary proof of state-heavy frontend craft."
+            "For applied AI and infrastructure, use JackGPT AI Workspace, Image Gen, Search, Mesh, Pearl Desk, Minecraft, private Ops, and the consistent Docker/Cloudflare pattern. For automation discipline, use Kalshi Climate Desk plus the Moomoo/Salad status monitors at a public-safe level. Casino is secondary."
         )
 
     if has_any(["public-safe", "public safe", "private", "secret", "safe to show", "valuable"]):
         return (
-            "Public-safe surfaces: Market Desk, JackGPT AI Workspace signup flow, Image Gen, Search, Kalshi Climate Desk aggregates, the homepage case studies, live status, selected GitHub repos, and Casino as a secondary demo.\n\n"
-            "Restricted or intentionally redacted areas: secrets, credentials, tunnel tokens, private host paths, admin device controls, order IDs, profitable trading formulas, model weights, exact Kalshi trade details, and source screenshots that reveal valuable strategy code.\n\n"
-            "Kalshi Climate Desk is deliberately aggregate-only on the public web: health, lifecycle counts, and exit subsystem status without exposing live trade rows."
+            "Public-safe surfaces: Market Desk, JackGPT AI Workspace signup flow, Image Gen, Search, Kalshi Climate Desk aggregates, Pearl Desk telemetry, Moomoo/Salad status monitors, homepage case studies, live status, selected GitHub repos, and Casino as a secondary demo.\n\n"
+            "Restricted or intentionally redacted areas: secrets, credentials, tunnel tokens, private host paths, admin device controls, order IDs, profitable trading formulas, model weights, exact Kalshi/Moomoo trade details, logs, and source screenshots that reveal valuable strategy code.\n\n"
+            "Kalshi, Moomoo, Salad, and Pearl public surfaces expose only sanitized operational state; they do not expose live trade rows, private account data, local paths, secrets, or private strategy/workload internals."
         )
 
     if has_any(["github", "code", "repo", "repository"]):
@@ -3139,10 +3189,34 @@ def fallback_companion_answer(question: str) -> str:
             "Good recruiter read: compare the public repo structure with the live services. The repos are intentionally public-safe: demos, deployment templates, and implementation examples are visible, while secrets, credentials, order IDs, tunnel tokens, and valuable private trading strategy code stay private."
         )
 
+    if has_any(["guided demo", "demo mode", "tour mode", "scripted tour"]):
+        return (
+            "Guided Demo Mode is the best self-serve tour on jackgpt.org. It orders the ecosystem the way Jack would narrate it live: Market Desk, AI Workspace, Image Gen/Search, Kalshi/Pearl/Ops, then GitHub/contact.\n\n"
+            "It also includes demo clip cards that explain the short story to tell while opening each flow."
+        )
+
+    if has_any(["architecture", "map", "diagram", "stack", "system design"]):
+        return (
+            "The Architecture Map explains JackGPT as four layers: visitor-facing product surfaces, Docker/FastAPI/OpenWebUI applications, AI/data dependencies, and operations monitoring.\n\n"
+            "The important point: public pages show product behavior, uptime, sanitized metrics, screenshots, and architecture while private controls, credentials, account IDs, order rows, local paths, and strategy logic stay hidden."
+        )
+
+    if has_any(["blog", "post", "writeup", "engineering note", "article"]):
+        return (
+            "The Blog page on jackgpt.org has public-safe engineering notes about operating JackGPT like a product, building a self-hosted AI workspace, Market Desk's public-data/AI design, public-safe automation dashboards, and the Cloudflare external watchdog.\n\n"
+            "The posts are meant to make the engineering choices legible to a recruiter without leaking private strategy or credentials."
+        )
+
+    if has_any(["status.jackgpt", "public status", "external watchdog", "cloudflare watchdog", "outside monitor"]):
+        return (
+            "status.jackgpt.org is the public Cloudflare-hosted external watchdog. It runs outside the home PC, checks public reachability and synthetic user journeys, and reports a sanitized status page.\n\n"
+            "Private Ops remains behind Cloudflare Access and handles internal checks and repair actions. The public status page is the outside witness; Ops is the private control room."
+        )
+
     if has_any(["project", "projects", "ecosystem", "services", "portfolio", "endpoint"]):
         return (
             "JackGPT is best evaluated as an operated ecosystem, not a single landing page. jackgpt.org ties together live services, project drilldowns, screenshots, real-time health checks, GitHub, and this companion.\n\n"
-            "Core demos: Market Desk for AI/finance, app.jackgpt.org for the self-hosted AI workspace, Image Gen/Search for utility AI, Kalshi Climate Desk for aggregate operations monitoring, Mesh for private infrastructure, Minecraft for service deployment, and Casino as a lighter interactive UI demo."
+            "Core demos: Market Desk for AI/finance, app.jackgpt.org for the self-hosted AI workspace, Image Gen/Search for utility AI, Kalshi Climate Desk for aggregate operations monitoring, Pearl Desk for mining/GPU coordination, Mesh for private infrastructure, Minecraft for service deployment, Moomoo/Salad for host-level status monitoring, and Casino as a lighter interactive UI demo."
         )
 
     if has_any(["market", "stock", "finance", "ticker", "balance", "analysis", "signal", "valuation", "news"]):
@@ -3178,11 +3252,32 @@ def fallback_companion_answer(question: str) -> str:
             "JackGPT Image Gen at images.jackgpt.org is the GPU-backed image-generation service. It is Dockerized, branded to match JackGPT, uses a safe-for-work model, and also supports image generation from the app.jackgpt.org workspace."
         )
 
+    if has_any(["pearl", "prl", "miner", "mining", "hashrate", "wallet", "gpu idle", "idle guard"]):
+        return (
+            "JackGPT Pearl Desk at pearl.jackgpt.org tracks PRL mining telemetry.\n\n"
+            "What to inspect: two wallet groups, worker status, active versus rolling hashrate, hoverable timelines, pending and on-chain balances, USD conversion, hourly revenue estimates, source-health badges, and GPU idle-guard state.\n\n"
+            "The engineering point is coordination: mining pauses when JackGPT needs the GPU for AI or image generation, then resumes after the idle cooldown."
+        )
+
     if has_any(["kalshi", "climate", "temperature", "trading", "trade", "position", "orders", "exit"]):
         return (
             "Kalshi Climate Desk at kalshi.jackgpt.org is a public-safe operations dashboard for the temperature bot.\n\n"
             "What to inspect: scanner state, heartbeat, bankroll curve, sanitized active exposure, city exposure, settled performance, operational timeline, and deterministic-exit health as a supporting subsystem.\n\n"
             "It intentionally does not expose tickers, order IDs, prices, brackets, edges, model weights, logs, or private strategy logic."
+        )
+
+    if has_any(["moomoo", "moo moo", "paper trader", "paper trading", "opend"]):
+        return (
+            "Moomoo Trading Bot Status is available at moomoo.jackgpt.org and represented in the homepage live-status section and project cards as a public-safe paper-trading automation monitor.\n\n"
+            "What to inspect: paper runner health, OpenD gateway reachability, scheduler state, heartbeat freshness, sanitized paper positions, and P/L summaries.\n\n"
+            "It intentionally does not expose account IDs, raw order rows, signals, strategy internals, logs, or local paths."
+        )
+
+    if has_any(["salad", "compute node", "bowl", "workload"]):
+        return (
+            "Salad Compute Node is available at salad.jackgpt.org and represented as host-compute infrastructure monitoring, not a flagship public app.\n\n"
+            "What to inspect: Salad Bowl service health, workload process availability, controller availability, and host-level monitoring integration.\n\n"
+            "It shows that JackGPT monitors Docker services and Windows-hosted compute services in one ecosystem without exposing local paths, logs, accounts, or workload internals."
         )
 
     if has_any(["minecraft", "mc.jackgpt", "paper", "server"]):
@@ -3198,16 +3293,17 @@ def fallback_companion_answer(question: str) -> str:
     if has_any(["docker", "cloudflare", "deploy", "infrastructure", "architecture", "how", "built"]):
         return (
             "Architecture pattern: most services run in Docker or Docker Compose, publish a small health endpoint, and are routed through Cloudflare Tunnel on clean JackGPT subdomains.\n\n"
-            "The homepage is the command center: it lists public endpoints, project case studies, screenshots, live status, and GitHub. The design story is not just individual apps; it is an operated ecosystem with monitoring, theming, restart policies, and public-safe boundaries."
+            "Private Ops at ops.jackgpt.org is behind Cloudflare Access and monitors health, browser-render checks, Docker state, alerts, and predictable repair actions. status.jackgpt.org is the public Cloudflare Worker watchdog that checks public reachability from outside the host.\n\n"
+            "The homepage is the command center: it lists public endpoints, Guided Demo Mode, project case studies, screenshots, architecture map, blog posts, live status, and GitHub. The design story is an operated ecosystem with monitoring, theming, restart policies, auto-repair hooks, GPU coordination, external checks, and public-safe boundaries."
         )
     return (
         "Here is the useful way to evaluate JackGPT:\n"
         "1. Market Desk: best full-stack AI/finance product demo.\n"
         "2. JackGPT AI Workspace: branded local assistant, tool use, and ecosystem context.\n"
         "3. Image Gen/Search: fast self-hosted utility demos.\n"
-        "4. Kalshi Climate Desk: aggregate-only operations and automation monitoring.\n"
-        "5. Project cards, status, and GitHub: case studies, uptime, and recruiter-safe code.\n"
-        "6. Casino: secondary interactive UI/state demo."
+        "4. Kalshi Climate Desk and Pearl Desk: operations, automation monitoring, GPU scheduling, and mining telemetry.\n"
+        "5. Moomoo and Salad: host-level monitoring and public-safe automation status.\n"
+        "6. Project cards, architecture map, blog posts, status, and GitHub: case studies, system design, uptime, and recruiter-safe code. Casino is secondary."
     )
 
 
@@ -3215,6 +3311,9 @@ def should_use_fast_companion_answer(question: str) -> bool:
     text = question.lower()
     fast_terms = [
         "start",
+        "guided demo",
+        "demo mode",
+        "tour mode",
         "first",
         "recommend",
         "where",
@@ -3238,6 +3337,16 @@ def should_use_fast_companion_answer(question: str) -> bool:
         "repository",
         "project",
         "projects",
+        "architecture",
+        "map",
+        "diagram",
+        "blog",
+        "post",
+        "writeup",
+        "status.jackgpt",
+        "public status",
+        "external watchdog",
+        "cloudflare watchdog",
         "ecosystem",
         "services",
         "portfolio",
@@ -3261,6 +3370,14 @@ def should_use_fast_companion_answer(question: str) -> bool:
         "stable diffusion",
         "picture",
         "generate",
+        "pearl",
+        "prl",
+        "miner",
+        "mining",
+        "hashrate",
+        "wallet",
+        "gpu idle",
+        "idle guard",
         "kalshi",
         "climate",
         "temperature",
@@ -3287,6 +3404,10 @@ def should_use_fast_companion_answer(question: str) -> bool:
         "cloudflare",
         "deploy",
         "infrastructure",
+        "ops",
+        "repair",
+        "alert",
+        "ntfy",
         "how",
     ]
     return any(term in text for term in fast_terms)
@@ -3301,7 +3422,10 @@ async def ollama_ecosystem_chat(question: str, messages: list[Any]) -> tuple[str
         "Do not overstate access: app.jackgpt.org supports visitor signup; mesh.jackgpt.org is private admin infrastructure. "
         "Do not volunteer JackGPT Search backend internals; if directly asked, explain it briefly without secrets. "
         "For Kalshi Climate Desk, discuss aggregate operations and exit-health only; never expose or imply public trade rows, tickers, order IDs, prices, brackets, edges, model weights, or logs. "
-        "If asked where to begin, recommend Market Desk first, then JackGPT AI Workspace, Image Gen/Search, Kalshi Climate Desk, project case studies, live status, GitHub, and Casino only as a secondary interactive demo. "
+        "For Moomoo Trading Bot Status and Salad Compute Node, discuss only public-safe health/monitoring signals; never expose account data, orders, positions, tickers, signals, logs, local paths, or workload internals. "
+        "For Pearl Desk, discuss mining telemetry, hashrate, balances, revenue estimates, and GPU idle coordination; never expose host-agent tokens or local host internals. "
+        "Ops Control Room is private behind Cloudflare Access; discuss it only as private monitoring, alerts, and auto-repair infrastructure, not as a public service to visit. "
+        "If asked where to begin, recommend Guided Demo Mode or Market Desk first, then JackGPT AI Workspace, Image Gen/Search, Kalshi Climate Desk, Pearl Desk, the Ops case study, architecture map, blog posts, status.jackgpt.org, GitHub, and Casino only as a secondary interactive demo. "
         "Keep the answer under 220 words unless the user explicitly asks for depth. "
         "Use at most six bullets. Be friendly, specific, and recruiter-oriented. ASCII only; use normal hyphens."
     )
@@ -3502,6 +3626,117 @@ async def minecraft_health_payload() -> tuple[int, dict[str, Any]]:
         }
 
 
+def map_host_state(state: str | None) -> str:
+    if state == "running":
+        return "online"
+    if state in {"degraded", "stale", "unknown"}:
+        return "degraded"
+    return "offline"
+
+
+def host_component(name: str, ok: bool, degraded: bool = False) -> dict[str, str]:
+    return {
+        "name": name,
+        "status": "offline" if not ok else "degraded" if degraded else "online",
+    }
+
+
+async def fetch_host_agent_status(path: str, payload_key: str) -> tuple[int, dict[str, Any] | None, int | None, str | None]:
+    if not (HOST_AGENT_URL and HOST_AGENT_TOKEN):
+        return 503, None, None, "Host status bridge is not configured."
+
+    started_at = time.monotonic()
+    try:
+        async with httpx.AsyncClient(timeout=HOST_AGENT_TIMEOUT_SECONDS) as client:
+            response = await client.get(
+                f"{HOST_AGENT_URL}{path}",
+                headers={"Authorization": f"Bearer {HOST_AGENT_TOKEN}"},
+            )
+        latency_ms = round((time.monotonic() - started_at) * 1000)
+        if response.status_code >= 400:
+            return 503, None, latency_ms, f"Host status bridge returned HTTP {response.status_code}."
+        payload = response.json()
+        data = payload.get(payload_key) if isinstance(payload, dict) else None
+        if not isinstance(data, dict):
+            return 503, None, latency_ms, "Host status bridge returned an invalid payload."
+        return 200, data, latency_ms, None
+    except Exception as error:
+        return 503, None, None, f"Host status bridge failed ({type(error).__name__})."
+
+
+async def moomoo_health_payload() -> tuple[int, dict[str, Any]]:
+    bridge_status, data, latency_ms, error = await fetch_host_agent_status("/api/moomoo-paper-trader/status", "moomoo")
+    if data is None:
+        return bridge_status, {
+            "status": "offline",
+            "app": "Moomoo Trading Bot Status",
+            "service": "moomoo-paper-trader",
+            "message": error or "Moomoo status is unavailable.",
+            "checkedAt": utc_now(),
+        }
+
+    status = map_host_state(data.get("state"))
+    components = [
+        host_component("Paper runner", int(data.get("runnerProcessCount") or 0) > 0),
+        host_component("Moomoo OpenD gateway", bool(data.get("gatewayReachable"))),
+        host_component("Windows scheduler", bool(data.get("scheduledTaskPresent")), data.get("scheduledTaskState") not in {"Running", "Ready"}),
+    ]
+    if status == "online":
+        message = "Paper trading runner, OpenD gateway, and scheduler are online."
+    elif status == "degraded":
+        message = "Moomoo bot is partially available; one dependency needs attention."
+    else:
+        message = "Moomoo paper trading runner is offline."
+    return 200 if status != "offline" else 503, {
+        "status": status,
+        "app": "Moomoo Trading Bot Status",
+        "service": "moomoo-paper-trader",
+        "mode": "paper-only",
+        "message": message,
+        "components": components,
+        "latestHeartbeatAt": data.get("latestHeartbeatAt"),
+        "heartbeatAgeSeconds": data.get("heartbeatAgeSeconds"),
+        "latencyMs": latency_ms,
+        "checkedAt": utc_now(),
+    }
+
+
+async def salad_health_payload() -> tuple[int, dict[str, Any]]:
+    bridge_status, data, latency_ms, error = await fetch_host_agent_status("/api/salad/status", "salad")
+    if data is None:
+        return bridge_status, {
+            "status": "offline",
+            "app": "Salad Compute Status",
+            "service": "salad-compute-node",
+            "message": error or "Salad status is unavailable.",
+            "checkedAt": utc_now(),
+        }
+
+    status = map_host_state(data.get("state"))
+    components = [
+        host_component("Salad Bowl service", data.get("serviceStatus") == "Running"),
+        host_component("Workload process", int(data.get("bowlProcessCount") or 0) > 0),
+        host_component("Desktop controller", int(data.get("desktopProcessCount") or 0) > 0),
+    ]
+    if status == "online":
+        message = "Salad Bowl service and workload process are running."
+    elif status == "degraded":
+        message = "Salad is partially available; service or controller state needs attention."
+    else:
+        message = "Salad compute node is offline."
+    return 200 if status != "offline" else 503, {
+        "status": status,
+        "app": "Salad Compute Status",
+        "service": "salad-compute-node",
+        "message": message,
+        "components": components,
+        "latestHeartbeatAt": data.get("latestHeartbeatAt"),
+        "heartbeatAgeSeconds": data.get("heartbeatAgeSeconds"),
+        "latencyMs": latency_ms,
+        "checkedAt": utc_now(),
+    }
+
+
 async def check_market_api() -> dict[str, Any]:
     try:
         async with httpx.AsyncClient() as client:
@@ -3612,6 +3847,28 @@ async def api_status() -> dict[str, Any]:
 @app.get("/minecraft/health")
 async def api_minecraft_health() -> JSONResponse:
     status_code, payload = await minecraft_health_payload()
+    return JSONResponse(
+        status_code=status_code,
+        content=payload,
+        headers={"cache-control": "no-store"},
+    )
+
+
+@app.head("/api/host-services/moomoo/health")
+@app.get("/api/host-services/moomoo/health")
+async def api_moomoo_health() -> JSONResponse:
+    status_code, payload = await moomoo_health_payload()
+    return JSONResponse(
+        status_code=status_code,
+        content=payload,
+        headers={"cache-control": "no-store"},
+    )
+
+
+@app.head("/api/host-services/salad/health")
+@app.get("/api/host-services/salad/health")
+async def api_salad_health() -> JSONResponse:
+    status_code, payload = await salad_health_payload()
     return JSONResponse(
         status_code=status_code,
         content=payload,
@@ -3805,7 +4062,7 @@ async def ecosystem_chat(request: Request) -> dict[str, Any]:
             "Give me a 5-minute recruiter tour.",
             "Which demo best proves full-stack engineering?",
             "What should I inspect in Market Desk?",
-            "Which parts are public-safe vs private?",
+            "What is new in the JackGPT ecosystem?",
         ],
         "dependencies": {
             "backend": {"status": "online", "message": "Companion endpoint completed."},
