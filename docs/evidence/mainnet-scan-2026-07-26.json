@@ -1,0 +1,10 @@
+{
+  "_status": "Historical pre-pagination prototype capture; it is not an example of the current allowance response schema.",
+  "_redaction": "The public wallet address was removed before publication; the remaining historical response values are unchanged.",
+  "allowances": [],
+  "checkedAt": "2026-07-26T01:09:47.972Z",
+  "count": 0,
+  "network": "mainnet",
+  "program": "De1egAFMkMWZSN5rYXRj9CAdheBamobVNubTsi9avR44",
+  "wallet": "<REDACTED_PUBLIC_WALLET_ADDRESS>"
+}

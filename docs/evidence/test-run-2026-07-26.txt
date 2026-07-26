@@ -1,0 +1,41 @@
+Command:
+  npm run check
+
+Environment:
+  Node.js 24.18.0
+  Recorded 2026-07-25 America/Chicago
+
+Result:
+  TypeScript build: PASS
+  Read-only live-chain evidence script typecheck: PASS
+  Tests: 31
+  Passed: 31
+  Failed: 0
+
+Covered checks:
+  - safe local configuration defaults
+  - unsupported network rejection
+  - strict complete-decimal port validation
+  - URL-safe HMAC-authenticated cancellation intent creation
+  - intent payload and MAC tampering rejection
+  - exact expiry-boundary rejection
+  - exact authenticated intent schema
+  - address, hash, network, action, and secret validation
+  - bigint-safe JSON output
+  - public account parsing
+  - privateKey, secret_key, seedPhrase, and mnemonic field rejection
+  - configured-network genesis acceptance and mislabeled-RPC rejection
+  - fixed-delegation inclusive expiry behavior
+  - unsupported versions block pulls/cancel while retaining safe revoke paths
+  - recurring spent-period and rollover behavior
+  - authority missing, stale generation, and invalid stored-bump blockers
+  - token-account ready, missing delegate, zero balance, and missing-account paths
+  - pull-risk separation between allowance lifecycle and checked authority/token prerequisites
+  - closed-allowance blocking without token inspection
+  - active, pending, elapsed, orphaned, mismatched, and ended subscription routing
+  - active subscription cancel instruction and elapsed subscription revoke instruction
+  - normalized Action-intent hashing from a wire transaction
+  - recent-blockhash refresh tolerance required by the Actions specification
+  - fee-payer and instruction-change rejection
+  - signature-independent transaction-intent digest
+  - mismatched hash and malformed transaction rejection

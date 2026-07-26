@@ -1,0 +1,66 @@
+{
+  "evidenceVersion": 1,
+  "generatedAt": "2026-07-26T02:13:33.967Z",
+  "network": "devnet",
+  "program": "De1egAFMkMWZSN5rYXRj9CAdheBamobVNubTsi9avR44",
+  "readOnly": true,
+  "source": {
+    "observedSlot": "478928912",
+    "clusterUnixTimestamp": "1785032011",
+    "genesisHashVerified": true,
+    "programExecutable": true,
+    "rpcEndpoint": "omitted",
+    "selection": "First deterministic, safely decoded, started and unexpired recurring delegation whose owner met the SOL threshold and whose CancelProof scan and unsigned cancellation simulation succeeded."
+  },
+  "search": {
+    "decodedRecurring": 73,
+    "decodeRejected": 0,
+    "eligibleByTime": 51,
+    "enoughOwnerSol": 1,
+    "ownerScans": 1,
+    "prepareAttempts": 1,
+    "programAccounts": 73,
+    "minimumOwnerLamports": "100000"
+  },
+  "candidate": {
+    "wallet": "BJgT5BnY62NrabfSuqnCm4SdEhfQx1nzVWDYF6uGAoC6",
+    "target": "FTBfd9VZbc7655dp6Fo9RKdVdXna5mjcjb6MuHATF9SS",
+    "mint": "GPiyYKGfU1P4RLwPkT6pni48x9QBCWrswn6ZXs1vZfS9",
+    "delegatee": "DyAtbeLEuZ7hMbJahNvJANCUz6QCwQqsShBf7D1amNNd",
+    "amountPerPeriodBaseUnits": "200000000",
+    "amountPulledInPeriodBaseUnits": "200000000",
+    "currentPeriodStartTs": "1781206486",
+    "periodLengthSeconds": "2592000",
+    "expiryTs": "1812742486",
+    "ownerBalanceLamports": "44438960"
+  },
+  "cancelProof": {
+    "authorityStatus": "valid",
+    "maxPotentialPullAmountBaseUnits": "200000000",
+    "pullBlockers": [],
+    "pullRisk": "no-known-blocker",
+    "scanCount": 1,
+    "scanFoundTarget": true,
+    "preparedAction": "revoke-now",
+    "tokenAccountStatus": "ready",
+    "transactionIntentHashSha256": "fa443a682b239f4b62ad4f68d00a9fe4276f8993588670edebb5c38cb80f4a3d",
+    "simulation": {
+      "ok": true,
+      "error": null,
+      "unitsConsumed": "291",
+      "logCount": 3
+    }
+  },
+  "explorer": {
+    "program": "https://explorer.solana.com/address/De1egAFMkMWZSN5rYXRj9CAdheBamobVNubTsi9avR44?cluster=devnet",
+    "target": "https://explorer.solana.com/address/FTBfd9VZbc7655dp6Fo9RKdVdXna5mjcjb6MuHATF9SS?cluster=devnet",
+    "wallet": "https://explorer.solana.com/address/BJgT5BnY62NrabfSuqnCm4SdEhfQx1nzVWDYF6uGAoC6?cluster=devnet"
+  },
+  "safety": {
+    "privateKeyLoaded": false,
+    "transactionSigned": false,
+    "transactionSent": false,
+    "onChainStateChanged": false,
+    "unsignedTransactionOmittedFromEvidence": true
+  }
+}

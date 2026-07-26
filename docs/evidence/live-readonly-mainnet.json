@@ -1,0 +1,66 @@
+{
+  "evidenceVersion": 1,
+  "generatedAt": "2026-07-26T02:13:35.182Z",
+  "network": "mainnet",
+  "program": "De1egAFMkMWZSN5rYXRj9CAdheBamobVNubTsi9avR44",
+  "readOnly": true,
+  "source": {
+    "observedSlot": "435244665",
+    "clusterUnixTimestamp": "1785032011",
+    "genesisHashVerified": true,
+    "programExecutable": true,
+    "rpcEndpoint": "omitted",
+    "selection": "First deterministic, safely decoded, started and unexpired recurring delegation whose owner met the SOL threshold and whose CancelProof scan and unsigned cancellation simulation succeeded."
+  },
+  "search": {
+    "decodedRecurring": 3000,
+    "decodeRejected": 0,
+    "eligibleByTime": 2993,
+    "enoughOwnerSol": 1,
+    "ownerScans": 1,
+    "prepareAttempts": 1,
+    "programAccounts": 3000,
+    "minimumOwnerLamports": "100000"
+  },
+  "candidate": {
+    "wallet": "Gyod8CBxWsrQ9SReDJ2hMbP1b6DfM51YQYkwQFUPZssu",
+    "target": "9pHNt7kdP2aJXp5fRiuWaXpmMj5PnrGeZeSR94BAcZad",
+    "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "delegatee": "J2NyJF6HNPRuuSV5c5iaZDHHwZuDZxNZSqCFciPtRPxz",
+    "amountPerPeriodBaseUnits": "10000",
+    "amountPulledInPeriodBaseUnits": "0",
+    "currentPeriodStartTs": "1784652271",
+    "periodLengthSeconds": "86400",
+    "expiryTs": "1787157867",
+    "ownerBalanceLamports": "5040378"
+  },
+  "cancelProof": {
+    "authorityStatus": "valid",
+    "maxPotentialPullAmountBaseUnits": "10000",
+    "pullBlockers": [],
+    "pullRisk": "no-known-blocker",
+    "scanCount": 1,
+    "scanFoundTarget": true,
+    "preparedAction": "revoke-now",
+    "tokenAccountStatus": "ready",
+    "transactionIntentHashSha256": "b4475f31207d9e6c41fb0abb77d92ae0107560a13503308f4c47b07eb289623b",
+    "simulation": {
+      "ok": true,
+      "error": null,
+      "unitsConsumed": "291",
+      "logCount": 3
+    }
+  },
+  "explorer": {
+    "program": "https://explorer.solana.com/address/De1egAFMkMWZSN5rYXRj9CAdheBamobVNubTsi9avR44",
+    "target": "https://explorer.solana.com/address/9pHNt7kdP2aJXp5fRiuWaXpmMj5PnrGeZeSR94BAcZad",
+    "wallet": "https://explorer.solana.com/address/Gyod8CBxWsrQ9SReDJ2hMbP1b6DfM51YQYkwQFUPZssu"
+  },
+  "safety": {
+    "privateKeyLoaded": false,
+    "transactionSigned": false,
+    "transactionSent": false,
+    "onChainStateChanged": false,
+    "unsignedTransactionOmittedFromEvidence": true
+  }
+}

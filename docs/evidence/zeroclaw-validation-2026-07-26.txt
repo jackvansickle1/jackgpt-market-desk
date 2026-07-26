@@ -1,0 +1,47 @@
+Recorded:
+  2026-07-25 America/Chicago
+
+Runtime:
+  <ZEROCLAW_BIN>
+  zeroclaw 0.8.3
+
+Command:
+  zeroclaw sop validate --config-dir .
+
+Result:
+  post-cancel-charge — valid
+  All SOPs passed validation.
+
+Command:
+  zeroclaw skills audit shared/skills/cancelproof/cancelproof --config-dir .
+
+Result:
+  Skill audit passed for shared/skills/cancelproof/cancelproof (2 files scanned).
+
+Command:
+  zeroclaw skills list --agent cancelproof --config-dir .
+
+Result:
+  cancelproof v0.1.0 loaded by agent cancelproof
+
+Command:
+  zeroclaw cron list --config-dir .
+
+Result:
+  renewal_watch loaded
+  schedule: 0 8 * * *
+  timezone: America/Chicago
+  last run: never
+
+Foreground daemon smoke:
+  gateway bound to 127.0.0.1:42617
+  pairing enabled
+  durable SOP store loaded one SOP
+  declarative cron scheduler synced one job
+  local IPC socket started
+  daemon shut down cleanly after the smoke window
+
+Limitations:
+  Telegram remained disabled and no model credential was installed.
+  The host reported no available OS sandbox backend and used application-layer
+  security.

@@ -1,0 +1,34 @@
+{
+  "name": "cancelproof-zeroclaw",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A non-custodial ZeroClaw guardian for Solana subscriptions and allowances.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "check": "npm run build && npm run check:demo:live-readonly && npm test",
+    "check:demo:live-readonly": "tsc -p demo/tsconfig.live-readonly.json",
+    "demo:live-readonly": "tsx demo/live-readonly-evidence.ts",
+    "dev": "tsx src/cli.ts",
+    "serve": "tsx src/server.ts",
+    "start": "node dist/src/server.js",
+    "test": "node --import tsx --test test/**/*.test.ts"
+  },
+  "dependencies": {
+    "@solana-program/system": "0.12.0",
+    "@solana-program/token": "0.13.0",
+    "@solana/actions-spec": "2.4.2",
+    "@solana/kit": "6.10.0",
+    "@solana/subscriptions": "0.4.0",
+    "@solana/sysvars": "6.10.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3"
+  }
+}

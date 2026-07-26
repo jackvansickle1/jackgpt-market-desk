@@ -1,0 +1,14 @@
+[sop]
+name = "post-cancel-charge"
+description = "Verify a charge against cancellation evidence and build a reviewable refund or dispute packet"
+version = "1.0.0"
+priority = "high"
+execution_mode = "supervised"
+cooldown_secs = 30
+max_concurrent = 1
+admission_policy = "hold"
+max_pending_approvals = 1
+agent = "cancelproof"
+
+[[triggers]]
+type = "manual"

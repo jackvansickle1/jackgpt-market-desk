@@ -1,0 +1,151 @@
+schema_version = 3
+
+[providers.models.openai.codex]
+model = "gpt-5.4-mini"
+wire_api = "responses"
+requires_openai_auth = true
+
+[agents.cancelproof]
+enabled = true
+channels = ["telegram.guardian"]
+model_provider = "openai.codex"
+risk_profile = "cancelproof_tier1"
+runtime_profile = "cancelproof_tier1"
+skill_bundles = ["cancelproof"]
+cron_jobs = ["renewal_watch"]
+
+[risk_profiles.cancelproof_tier1]
+level = "supervised"
+workspace_only = true
+require_approval_for_medium_risk = true
+block_high_risk_commands = true
+allowed_tools = [
+  "ask_user",
+  "file_read",
+  "file_write",
+  "file_edit",
+  "glob_search",
+  "content_search",
+  "http_request",
+  "sop_execute",
+  "sop_list",
+  "sop_status",
+  "sop_advance",
+  "sop_approve",
+]
+auto_approve = [
+  "file_read",
+  "glob_search",
+  "content_search",
+  "sop_list",
+  "sop_status",
+]
+excluded_tools = [
+  "shell",
+  "browser",
+  "browser_open",
+  "web_search_tool",
+  "web_fetch",
+  "cron_add",
+  "cron_remove",
+  "cron_update",
+  "cron_run",
+  "schedule",
+  "delegate",
+  "spawn_subagent",
+]
+
+[runtime_profiles.cancelproof_tier1]
+agentic = true
+max_tool_iterations = 8
+max_actions_per_hour = 40
+max_cost_per_day_cents = 500
+shell_timeout_secs = 30
+max_delegation_depth = 1
+agentic_timeout_secs = 120
+max_history_messages = 40
+max_context_tokens = 16000
+parallel_tools = false
+memory_recall_limit = 0
+
+[channels.telegram.guardian]
+enabled = false
+bot_token = ""
+stream_mode = "off"
+mention_only = false
+approval_timeout_secs = 300
+excluded_tools = [
+  "shell",
+  "browser",
+  "browser_open",
+  "web_search_tool",
+  "web_fetch",
+]
+
+[peer_groups.cancelproof_owner]
+channel = "telegram.guardian"
+agents = ["cancelproof"]
+external_peers = ["REPLACE_WITH_TELEGRAM_USER_ID"]
+admin_for_agent_scope = false
+
+[skill_bundles.cancelproof]
+include = ["cancelproof"]
+
+[cron.renewal_watch]
+name = "CancelProof seven-day renewal watch"
+job_type = "agent"
+schedule = { kind = "cron", expr = "0 8 * * *", tz = "America/Chicago" }
+prompt = """
+Use the cancelproof skill. Read cancelproof/records/*.md in this agent's workspace.
+Report only: (1) active subscriptions renewing in the next 7 calendar days,
+(2) cancellation requests that still lack confirmation evidence after 48 hours, and
+(3) charges dated after a documented cancellation effective time.
+Include merchant, amount, relevant date, evidence state, and one next action.
+Do not modify any file. If there is nothing actionable, output exactly NO_REPLY.
+"""
+enabled = true
+allowed_tools = ["file_read", "glob_search", "content_search"]
+uses_memory = false
+session_target = "isolated"
+
+[cron.renewal_watch.delivery]
+mode = "announce"
+channel = "telegram.guardian"
+to = "REPLACE_WITH_TELEGRAM_CHAT_ID"
+best_effort = false
+
+[sop]
+sops_dir = "./data/sops"
+default_execution_mode = "supervised"
+approval_mode = "out_of_band_required"
+approval_timeout_secs = 600
+approval_timeout_action = "cancel"
+persist_runs = true
+run_store_backend = "sqlite"
+step_scope_enforce = true
+step_schema_enforce = true
+untrusted_input_guard = "warn"
+untrusted_outbound_redact = true
+
+[gateway]
+host = "127.0.0.1"
+port = 42617
+require_pairing = true
+allow_public_bind = false
+allow_remote_admin = false
+allow_self_upgrade = false
+
+[memory]
+search_mode = "bm25"
+
+[http_request]
+enabled = true
+allowed_domains = ["127.0.0.1"]
+allowed_private_hosts = ["127.0.0.1"]
+max_response_size = 262144
+timeout_secs = 20
+
+[security.leak_detection]
+enabled = true
+sensitivity = 0.7
+high_entropy_tokens = true
