@@ -268,7 +268,7 @@ On 2026-07-25 (America/Chicago):
 - a foreground daemon smoke test started the local gateway, durable SOP store,
   and cron scheduler, then shut down cleanly;
 - the TypeScript HTTP service returned a healthy non-custodial mainnet status;
-- `npm run check` completed the TypeScript build and all 30 unit tests,
+- `npm run check` completed the TypeScript build and all 31 unit tests,
   including HMAC tampering, expiry, exact-schema, secret-field rejection,
   RPC-network validation, lifecycle/pull-risk routing, and normalized
   transaction-intent checks; it also typechecked the read-only live-chain
